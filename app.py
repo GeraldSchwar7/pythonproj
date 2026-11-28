@@ -1,5 +1,7 @@
+import os
 import tkinter as tk
-from tkinter import ttk
+import zipfile
+from tkinter import filedialog, messagebox, ttk
 
 import cv2
 from settings import (
@@ -23,6 +25,8 @@ from hand_tracker import HandTracker, HandMouseController
 from workspace import Workspace
 from editor_controller import EditorController
 from gesture_controller import GestureController
+from project_file import load_project_file, save_project_file
+from scene_separation import get_scene_separation_cache_root
 
 # ============================================================
 # MAIN APPLICATION
@@ -42,6 +46,9 @@ class CameraViewerApp:
         self.hand_settings_window = None
         self._notification_label = None
         self._notification_job = None
+        self.project_path = None
+        self.project_dirty = False
+        self._loading_project = False
 
         self.root.title(
             "Project Monday"
@@ -97,6 +104,7 @@ class CameraViewerApp:
             on_hand_control_toggle=self.toggle_hand_control,
             on_calibrate=self.open_hand_control_settings,
             viewport_resolution=viewport_resolution,
+            on_project_modified=self._mark_project_dirty,
         )
 
         self.editor = EditorController(
@@ -138,6 +146,22 @@ class CameraViewerApp:
             "<KeyRelease-space>",
             self._toggle_playback_from_keyboard
         )
+        self.root.bind_all(
+            "<Control-n>",
+            self._new_project_from_keyboard
+        )
+        self.root.bind_all(
+            "<Control-o>",
+            self._open_project_from_keyboard
+        )
+        self.root.bind_all(
+            "<Control-s>",
+            self._save_project_from_keyboard
+        )
+        self.root.bind_all(
+            "<Control-Shift-S>",
+            self._save_project_as_from_keyboard
+        )
 
         self.workspace.pack(
             fill="both",
@@ -145,6 +169,7 @@ class CameraViewerApp:
         )
 
         self.create_status_bar()
+        self._update_project_title()
 
         # --------------------------------
         # Start camera
@@ -491,6 +516,42 @@ class CameraViewerApp:
         separator = tk.Frame(menu_frame, bg=BORDER, width=1)
         separator.pack(side="left", fill="y", pady=14)
 
+        project_menu_button = tk.Menubutton(
+            menu_frame,
+            text="Project",
+            bg=PANEL,
+            fg=TEXT,
+            activebackground=PANEL_LIGHT,
+            activeforeground=TEXT,
+            font=(FONT, 9, "bold"),
+            relief="flat",
+            cursor="hand2",
+        )
+        project_menu = tk.Menu(project_menu_button, tearoff=False)
+        project_menu.add_command(
+            label="New Project",
+            accelerator="Ctrl+N",
+            command=self.new_project,
+        )
+        project_menu.add_command(
+            label="Open Project...",
+            accelerator="Ctrl+O",
+            command=self.open_project,
+        )
+        project_menu.add_separator()
+        project_menu.add_command(
+            label="Save Project",
+            accelerator="Ctrl+S",
+            command=self.save_project,
+        )
+        project_menu.add_command(
+            label="Save Project As...",
+            accelerator="Ctrl+Shift+S",
+            command=self.save_project_as,
+        )
+        project_menu_button.configure(menu=project_menu)
+        project_menu_button.pack(side="left", padx=12)
+
         tk.Label(
             menu_frame,
             text="GESTURE EDITOR",
@@ -518,6 +579,193 @@ class CameraViewerApp:
         )
         self.camera_dropdown.pack(side="left", padx=(0, 7), pady=4)
         self.camera_dropdown.bind("<<ComboboxSelected>>", self.change_camera)
+
+    def _mark_project_dirty(self):
+        if self._loading_project or self.project_dirty:
+            return
+        self.project_dirty = True
+        self._update_project_title()
+
+    def _update_project_title(self):
+        project_name = (
+            os.path.basename(self.project_path)
+            if self.project_path
+            else "Untitled"
+        )
+        dirty_marker = "*" if self.project_dirty else ""
+        self.root.title(
+            "Project Monday - {}{}".format(project_name, dirty_marker)
+        )
+
+    def _new_project_from_keyboard(self, event):
+        if self._is_text_entry_focused():
+            return None
+        self.new_project()
+        return "break"
+
+    def _open_project_from_keyboard(self, event):
+        if self._is_text_entry_focused():
+            return None
+        self.open_project()
+        return "break"
+
+    def _save_project_from_keyboard(self, event):
+        if self._is_text_entry_focused():
+            return None
+        self.save_project()
+        return "break"
+
+    def _save_project_as_from_keyboard(self, event):
+        if self._is_text_entry_focused():
+            return None
+        self.save_project_as()
+        return "break"
+
+    def _confirm_project_transition(self):
+        if not self.project_dirty:
+            return True
+
+        save_changes = messagebox.askyesnocancel(
+            "Unsaved Project Changes",
+            "Save changes to this project before continuing?",
+            parent=self.root,
+        )
+        if save_changes is None:
+            return False
+        if save_changes:
+            return self.save_project()
+        return True
+
+    def new_project(self):
+        if not self._confirm_project_transition():
+            return False
+
+        state = {
+            "assets": [],
+            "layers": [
+                {
+                    "name": name,
+                    "visible": True,
+                    "x": 0,
+                    "y": 0,
+                    "scale": 1.0,
+                    "opacity": 1.0,
+                    "clips": [],
+                }
+                for name in ("Background", "Midground", "Foreground")
+            ],
+            "timeline": {
+                "duration": 60.0,
+                "current_time": 0.0,
+                "pixels_per_second": 70.0,
+                "viewport_resolution": list(
+                    self.workspace.display.viewport_resolution
+                ),
+            },
+        }
+        self._loading_project = True
+        try:
+            self.workspace.load_project_state(state)
+        except (OSError, ValueError, TypeError) as error:
+            messagebox.showerror(
+                "Could Not Create Project",
+                str(error),
+                parent=self.root,
+            )
+            return False
+        finally:
+            self._loading_project = False
+
+        self.project_path = None
+        self.project_dirty = False
+        self._update_project_title()
+        self.set_status("New project")
+        return True
+
+    def open_project(self):
+        project_path = filedialog.askopenfilename(
+            title="Open Project",
+            filetypes=(
+                ("Project Monday Project", "*.monday"),
+                ("All Files", "*.*"),
+            ),
+            parent=self.root,
+        )
+        if not project_path:
+            return False
+        if not self._confirm_project_transition():
+            return False
+
+        try:
+            state = load_project_file(
+                project_path,
+                get_scene_separation_cache_root(),
+            )
+            self._loading_project = True
+            self.workspace.load_project_state(state)
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            cv2.error,
+            zipfile.BadZipFile,
+        ) as error:
+            messagebox.showerror(
+                "Could Not Open Project",
+                str(error),
+                parent=self.root,
+            )
+            return False
+        finally:
+            self._loading_project = False
+
+        self.project_path = project_path
+        self.project_dirty = False
+        self._update_project_title()
+        self.set_status("Opened project: {}".format(os.path.basename(project_path)))
+        return True
+
+    def save_project(self):
+        if self.project_path is None:
+            return self.save_project_as()
+        return self._save_project_to_path(self.project_path)
+
+    def save_project_as(self):
+        project_path = filedialog.asksaveasfilename(
+            title="Save Project As",
+            defaultextension=".monday",
+            filetypes=(
+                ("Project Monday Project", "*.monday"),
+                ("All Files", "*.*"),
+            ),
+            parent=self.root,
+        )
+        if not project_path:
+            return False
+        if not project_path.lower().endswith(".monday"):
+            project_path += ".monday"
+        return self._save_project_to_path(project_path)
+
+    def _save_project_to_path(self, project_path):
+        try:
+            save_project_file(
+                project_path,
+                self.workspace.get_project_state(),
+                get_scene_separation_cache_root(),
+            )
+        except (OSError, ValueError, TypeError) as error:
+            messagebox.showerror(
+                "Could Not Save Project",
+                str(error),
+                parent=self.root,
+            )
+            return False
+
+        self.project_path = project_path
+        self.project_dirty = False
+        self._update_project_title()
+        self.set_status("Saved project: {}".format(os.path.basename(project_path)))
+        return True
 
     # ========================================================
     # STATUS BAR
@@ -884,6 +1132,9 @@ class CameraViewerApp:
 
     def on_close(self):
         if self._closing:
+            return
+
+        if not self._confirm_project_transition():
             return
 
         self._closing = True

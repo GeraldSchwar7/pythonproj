@@ -6,6 +6,7 @@ from settings import (PANEL, PANEL_LIGHT, PANEL_DEEP, CANVAS_BG, BORDER, TEXT, T
                       IMAGE_CLIP, FONT, flat_button)
 from media_clip import MediaClip
 from layer import Layer
+from keyframes import KeyframeTrack
 
 
 class TimelinePanel(tk.Frame):
@@ -348,6 +349,15 @@ class TimelinePanel(tk.Frame):
                     layer.y,
                     layer.scale,
                     layer.opacity,
+                    layer.hue_shift,
+                    layer.saturation,
+                    layer.value,
+                    tuple(
+                        (name, track.to_dict())
+                        for name, track in sorted(
+                            getattr(layer, "keyframe_tracks", {}).items()
+                        )
+                    ),
                     tuple(
                         (
                             clip,
@@ -373,6 +383,10 @@ class TimelinePanel(tk.Frame):
             y,
             scale,
             opacity,
+            hue_shift,
+            saturation,
+            value,
+            keyframe_states,
             clip_states
         ) in layer_states:
             layer.name = name
@@ -381,6 +395,13 @@ class TimelinePanel(tk.Frame):
             layer.y = y
             layer.scale = scale
             layer.opacity = opacity
+            layer.hue_shift = hue_shift
+            layer.saturation = saturation
+            layer.value = value
+            layer.keyframe_tracks = {
+                name: KeyframeTrack.from_dict(track_data)
+                for name, track_data in keyframe_states
+            }
             layer.clips = []
             for clip, start_time, duration, source_start_time in clip_states:
                 clip.start_time = start_time
@@ -1089,6 +1110,8 @@ class TimelinePanel(tk.Frame):
             center_time * self.pixels_per_second - self.canvas.winfo_width() / 2
         )
         self.canvas.xview_moveto(min(1.0, desired_left / total_width))
+        if self.on_timeline_changed is not None:
+            self.on_timeline_changed()
 
     def _horizontal_wheel(self, event):
         delta = getattr(event, "delta", 0)

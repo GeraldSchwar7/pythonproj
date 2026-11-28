@@ -4,6 +4,7 @@ from collections import OrderedDict
 from tkinter import ttk
 
 import cv2
+import numpy as np
 
 from PIL import (
     Image,
@@ -28,6 +29,47 @@ from settings import (
 # ============================================================
 # DISPLAY PANEL
 # ============================================================
+
+def apply_hsv_adjustment(image, hue_shift=0.0, saturation=1.0, value=1.0):
+    if hue_shift == 0 and saturation == 1 and value == 1:
+        return image
+
+    alpha = image.getchannel("A") if "A" in image.getbands() else None
+    rgb = np.asarray(image.convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    if hue_shift:
+        hue = hsv[:, :, 0].astype(np.int16)
+        hue = (hue + int(round(hue_shift / 2.0))) % 180
+        hsv[:, :, 0] = hue.astype(np.uint8)
+    if saturation != 1:
+        hsv[:, :, 1] = np.clip(
+            np.rint(hsv[:, :, 1].astype(np.float32) * saturation),
+            0,
+            255,
+        ).astype(np.uint8)
+    if value != 1:
+        hsv[:, :, 2] = np.clip(
+            np.rint(hsv[:, :, 2].astype(np.float32) * value),
+            0,
+            255,
+        ).astype(np.uint8)
+
+    adjusted = Image.fromarray(cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB))
+    if alpha is not None:
+        adjusted.putalpha(alpha)
+    return adjusted
+
+
+_LAYER_PROPERTY_DEFAULTS = {
+    "visible": True,
+    "x": 0,
+    "y": 0,
+    "scale": 1.0,
+    "opacity": 1.0,
+    "hue_shift": 0.0,
+    "saturation": 1.0,
+    "value": 1.0,
+}
 
 
 class DisplayPanel(tk.Frame):
@@ -334,7 +376,10 @@ class DisplayPanel(tk.Frame):
         viewport_width,
         viewport_height,
         layer_scale,
-        layer_opacity
+        layer_opacity,
+        hue_shift,
+        saturation,
+        value,
     ):
 
         capture = (
@@ -410,7 +455,10 @@ class DisplayPanel(tk.Frame):
             viewport_width,
             viewport_height,
             layer_scale,
-            layer_opacity
+            layer_opacity,
+            hue_shift,
+            saturation,
+            value,
         )
         cached_frame = self._video_frame_cache.get(
             clip.file_path
@@ -488,7 +536,12 @@ class DisplayPanel(tk.Frame):
             frame,
             cv2.COLOR_BGR2RGB
         )
-        image = Image.fromarray(frame)
+        image = apply_hsv_adjustment(
+            Image.fromarray(frame),
+            hue_shift,
+            saturation,
+            value,
+        )
         if layer_opacity < 1.0:
             image.putalpha(
                 int(255 * layer_opacity)
@@ -530,6 +583,17 @@ class DisplayPanel(tk.Frame):
 
         super().destroy()
 
+    def _layer_property(self, layer, property_name):
+        default = getattr(
+            layer,
+            property_name,
+            _LAYER_PROPERTY_DEFAULTS[property_name],
+        )
+        evaluator = getattr(layer, "evaluate_property", None)
+        if evaluator is None:
+            return default
+        return evaluator(property_name, self.viewport_time, default)
+
     def _get_still_photo(
         self,
         clip,
@@ -552,12 +616,23 @@ class DisplayPanel(tk.Frame):
         scale = min(
             viewport_width / image_width,
             viewport_height / image_height
-        ) * layer.scale
+        ) * self._layer_property(layer, "scale")
         new_size = (
             max(1, int(image_width * scale)),
             max(1, int(image_height * scale))
         )
-        cache_key = (clip.file_path, new_size, layer.opacity)
+        hue_shift = self._layer_property(layer, "hue_shift")
+        saturation = self._layer_property(layer, "saturation")
+        value = self._layer_property(layer, "value")
+        opacity = self._layer_property(layer, "opacity")
+        cache_key = (
+            clip.file_path,
+            new_size,
+            opacity,
+            hue_shift,
+            saturation,
+            value,
+        )
 
         photo = self._still_photo_cache.get(cache_key)
         if photo is not None:
@@ -565,9 +640,15 @@ class DisplayPanel(tk.Frame):
             return photo
 
         image = image.resize(new_size, Image.Resampling.LANCZOS)
-        if layer.opacity < 1.0:
+        image = apply_hsv_adjustment(
+            image,
+            hue_shift,
+            saturation,
+            value,
+        )
+        if opacity < 1.0:
             alpha = image.getchannel("A").point(
-                lambda value: int(value * layer.opacity)
+                lambda value: int(value * opacity)
             )
             image.putalpha(alpha)
 
@@ -630,7 +711,7 @@ class DisplayPanel(tk.Frame):
             self.viewport_layers
         ):
 
-            if not layer.visible:
+            if not self._layer_property(layer, "visible"):
                 continue
 
             clip = (
@@ -687,6 +768,11 @@ class DisplayPanel(tk.Frame):
         ) in active_layers:
 
             try:
+                layer_scale = self._layer_property(layer, "scale")
+                layer_opacity = self._layer_property(layer, "opacity")
+                hue_shift = self._layer_property(layer, "hue_shift")
+                saturation = self._layer_property(layer, "saturation")
+                value = self._layer_property(layer, "value")
 
                 # ------------------------------------------
                 # VIDEO
@@ -699,8 +785,11 @@ class DisplayPanel(tk.Frame):
                             clip,
                             width,
                             height,
-                            layer.scale,
-                            layer.opacity
+                            layer_scale,
+                            layer_opacity,
+                            hue_shift,
+                            saturation,
+                            value,
                         )
                     )
 
@@ -727,10 +816,10 @@ class DisplayPanel(tk.Frame):
 
                 self.viewport_canvas.create_image(
                     width / 2
-                    + layer.x * preview_scale,
+                    + self._layer_property(layer, "x") * preview_scale,
 
                     height / 2
-                    + layer.y * preview_scale,
+                    + self._layer_property(layer, "y") * preview_scale,
 
                     image=photo,
 
