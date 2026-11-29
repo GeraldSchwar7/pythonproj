@@ -1,4 +1,8 @@
+import copy
+import math
 import os
+import queue
+import threading
 import tkinter as tk
 import zipfile
 from tkinter import filedialog, messagebox, ttk
@@ -27,6 +31,13 @@ from editor_controller import EditorController
 from gesture_controller import GestureController
 from project_file import load_project_file, save_project_file
 from scene_separation import get_scene_separation_cache_root
+from exporter import (
+    VIDEO_CODECS,
+    ExportCancelled,
+    available_video_encoders,
+    export_frame_image,
+    export_video as export_project_video,
+)
 
 # ============================================================
 # MAIN APPLICATION
@@ -49,6 +60,13 @@ class CameraViewerApp:
         self.project_path = None
         self.project_dirty = False
         self._loading_project = False
+        self.export_thread = None
+        self.export_cancel_event = None
+        self.export_message_queue = queue.Queue()
+        self.export_progress_window = None
+        self.export_progress_label = None
+        self.export_progressbar = None
+        self.export_cancel_button = None
 
         self.root.title(
             "Project Monday"
@@ -549,6 +567,11 @@ class CameraViewerApp:
             accelerator="Ctrl+Shift+S",
             command=self.save_project_as,
         )
+        project_menu.add_separator()
+        project_menu.add_command(
+            label="Export Video...",
+            command=self.export_video,
+        )
         project_menu_button.configure(menu=project_menu)
         project_menu_button.pack(side="left", padx=12)
 
@@ -766,6 +789,553 @@ class CameraViewerApp:
         self._update_project_title()
         self.set_status("Saved project: {}".format(os.path.basename(project_path)))
         return True
+
+    def _choose_export_settings(self):
+        try:
+            installed_encoders = available_video_encoders()
+        except (OSError, RuntimeError) as error:
+            messagebox.showerror(
+                "Could Not Load Video Encoders",
+                str(error),
+                parent=self.root,
+            )
+            return None
+
+        available_codecs = [
+            codec
+            for codec, options in VIDEO_CODECS.items()
+            if any(encoder in installed_encoders for encoder in options["encoders"])
+        ]
+        if not available_codecs:
+            messagebox.showerror(
+                "No Video Encoders Available",
+                "The installed FFmpeg build does not provide a supported video encoder.",
+                parent=self.root,
+            )
+            return None
+
+        project_width, project_height = self.workspace.display.viewport_resolution
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Export Settings")
+        dialog.geometry("560x650")
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.configure(bg=BG)
+
+        container = tk.Frame(dialog, bg=PANEL, padx=20, pady=16)
+        container.pack(fill="both", expand=True, padx=12, pady=12)
+
+        tk.Label(
+            container,
+            text="EXPORT SETTINGS",
+            bg=PANEL,
+            fg=ACCENT,
+            font=(FONT, 9, "bold"),
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+
+        mode_var = tk.StringVar(master=dialog, value="Video")
+        resolution_var = tk.StringVar(master=dialog, value="Project")
+        width_var = tk.StringVar(master=dialog, value=str(project_width))
+        height_var = tk.StringVar(master=dialog, value=str(project_height))
+        fps_var = tk.StringVar(master=dialog, value="30")
+        codec_var = tk.StringVar(
+            master=dialog,
+            value=(
+                "H.264 (MP4)"
+                if "H.264 (MP4)" in available_codecs
+                else available_codecs[0]
+            ),
+        )
+        encoder_var = tk.StringVar(master=dialog)
+        profile_var = tk.StringVar(master=dialog)
+        rate_control_var = tk.StringVar(master=dialog, value="Constant Quality")
+        quality_var = tk.IntVar(master=dialog, value=75)
+        bitrate_var = tk.StringVar(master=dialog, value="8000")
+        image_format_var = tk.StringVar(master=dialog, value="PNG")
+
+        def add_row(row, label, widget):
+            tk.Label(
+                container,
+                text=label,
+                bg=PANEL,
+                fg=TEXT_DIM,
+                font=(FONT, 9),
+                anchor="w",
+            ).grid(row=row, column=0, sticky="w", pady=5, padx=(0, 16))
+            widget.grid(row=row, column=1, sticky="ew", pady=5)
+
+        def combo(variable, values, state="readonly"):
+            return ttk.Combobox(
+                container,
+                textvariable=variable,
+                values=values,
+                state=state,
+            )
+
+        mode_box = combo(mode_var, ("Video", "Single Frame Image"))
+        add_row(1, "Export", mode_box)
+
+        resolution_box = combo(
+            resolution_var,
+            ("Project", "HD 720p", "Full HD 1080p", "QHD 1440p", "UHD 4K", "Custom"),
+        )
+        add_row(2, "Resolution", resolution_box)
+
+        dimensions = tk.Frame(container, bg=PANEL)
+        tk.Label(
+            dimensions,
+            text="Width",
+            bg=PANEL,
+            fg=TEXT_DIM,
+            font=(FONT, 9),
+        ).pack(side="left", padx=(0, 5))
+        width_entry = ttk.Entry(dimensions, textvariable=width_var, width=9)
+        width_entry.pack(side="left")
+        tk.Label(
+            dimensions,
+            text="Height",
+            bg=PANEL,
+            fg=TEXT_DIM,
+            font=(FONT, 9),
+        ).pack(side="left", padx=(14, 5))
+        height_entry = ttk.Entry(dimensions, textvariable=height_var, width=9)
+        height_entry.pack(side="left")
+        dimensions.grid(row=3, column=1, sticky="w", pady=5)
+        dimensions_label = tk.Label(
+            container,
+            text="Dimensions",
+            bg=PANEL,
+            fg=TEXT_DIM,
+            font=(FONT, 9),
+            anchor="w",
+        )
+        dimensions_label.grid(row=3, column=0, sticky="w", pady=5, padx=(0, 16))
+
+        fps_box = combo(fps_var, ("24", "25", "30", "50", "60"), state="normal")
+        add_row(4, "Frame rate (FPS)", fps_box)
+
+        codec_box = combo(codec_var, available_codecs)
+        add_row(5, "Codec", codec_box)
+        encoder_box = combo(encoder_var, ())
+        add_row(6, "Encoder", encoder_box)
+        profile_box = combo(profile_var, ())
+        add_row(7, "Encoding profile", profile_box)
+
+        rate_control_box = combo(
+            rate_control_var,
+            ("Constant Quality", "Constant Bitrate"),
+        )
+        add_row(8, "Rate control", rate_control_box)
+
+        quality_frame = tk.Frame(container, bg=PANEL)
+        quality_label = tk.Label(
+            quality_frame,
+            text="75",
+            bg=PANEL,
+            fg=TEXT,
+            font=(FONT, 9),
+            width=4,
+        )
+        quality_label.pack(side="right")
+        quality_scale = ttk.Scale(
+            quality_frame,
+            from_=1,
+            to=100,
+            variable=quality_var,
+            command=lambda value: (
+                quality_var.set(round(float(value))),
+                quality_label.configure(text=str(round(float(value)))),
+            ),
+        )
+        quality_scale.pack(side="left", fill="x", expand=True)
+        add_row(9, "Export quality", quality_frame)
+
+        bitrate_box = ttk.Entry(container, textvariable=bitrate_var)
+        add_row(10, "Target bitrate (kbps)", bitrate_box)
+        image_format_box = combo(image_format_var, ("PNG", "JPEG"))
+        add_row(11, "Image format", image_format_box)
+
+        error_label = tk.Label(
+            container,
+            text="",
+            bg=PANEL,
+            fg=TEXT,
+            font=(FONT, 8),
+            anchor="w",
+            justify="left",
+        )
+        error_label.grid(row=12, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        container.grid_columnconfigure(1, weight=1)
+        result = [None]
+
+        presets = {
+            "Project": (project_width, project_height),
+            "HD 720p": (1280, 720),
+            "Full HD 1080p": (1920, 1080),
+            "QHD 1440p": (2560, 1440),
+            "UHD 4K": (3840, 2160),
+            "Custom": None,
+        }
+
+        def update_resolution(_event=None):
+            preset = presets[resolution_var.get()]
+            if preset is None:
+                width_entry.configure(state="normal")
+                height_entry.configure(state="normal")
+            else:
+                width_var.set(str(preset[0]))
+                height_var.set(str(preset[1]))
+                width_entry.configure(state="readonly")
+                height_entry.configure(state="readonly")
+
+        def update_codec(_event=None):
+            codec = codec_var.get()
+            encoders = [
+                encoder
+                for encoder in VIDEO_CODECS[codec]["encoders"]
+                if encoder in installed_encoders
+            ]
+            encoder_var.set(encoders[0])
+            encoder_box.configure(values=encoders)
+            profiles = VIDEO_CODECS[codec]["profiles"]
+            profile_var.set(profiles[0] if codec != "H.264 (MP4)" else "high")
+            profile_box.configure(values=profiles)
+
+        video_controls = (
+            fps_box,
+            codec_box,
+            encoder_box,
+            profile_box,
+            rate_control_box,
+            quality_scale,
+            bitrate_box,
+        )
+
+        def update_mode(_event=None):
+            is_video = mode_var.get() == "Video"
+            for widget in video_controls:
+                widget.configure(state="normal" if is_video else "disabled")
+            image_format_box.configure(
+                state="readonly" if not is_video else "disabled"
+            )
+            quality_scale.configure(
+                state=(
+                    "normal"
+                    if is_video and rate_control_var.get() == "Constant Quality"
+                    else "disabled"
+                )
+            )
+            bitrate_state = (
+                "normal"
+                if is_video and rate_control_var.get() == "Constant Bitrate"
+                else "disabled"
+            )
+            bitrate_box.configure(state=bitrate_state)
+
+        def accept():
+            try:
+                width = int(width_var.get())
+                height = int(height_var.get())
+                if not (320 <= width <= 16384 and 240 <= height <= 16384):
+                    raise ValueError("Use a width from 320-16384 and height from 240-16384.")
+                if mode_var.get() == "Video":
+                    fps = float(fps_var.get())
+                    if not math.isfinite(fps) or not 1 <= fps <= 240:
+                        raise ValueError("Frame rate must be between 1 and 240 FPS.")
+                    bitrate = int(bitrate_var.get())
+                    if not 100 <= bitrate <= 50000:
+                        raise ValueError("Target bitrate must be between 100 and 50000 kbps.")
+                    if width % 2 or height % 2:
+                        raise ValueError("Video width and height must be even numbers.")
+                else:
+                    fps = 30
+                    bitrate = 8000
+            except ValueError as error:
+                error_label.configure(text=str(error))
+                return
+
+            result[0] = {
+                "mode": mode_var.get(),
+                "resolution": (width, height),
+                "fps": fps,
+                "codec": codec_var.get(),
+                "encoder": encoder_var.get(),
+                "profile": profile_var.get(),
+                "rate_control": (
+                    "quality"
+                    if rate_control_var.get() == "Constant Quality"
+                    else "bitrate"
+                ),
+                "quality": quality_var.get(),
+                "bitrate_kbps": bitrate,
+                "image_format": image_format_var.get(),
+            }
+            dialog.destroy()
+
+        resolution_box.bind("<<ComboboxSelected>>", update_resolution)
+        codec_box.bind("<<ComboboxSelected>>", update_codec)
+        mode_box.bind("<<ComboboxSelected>>", update_mode)
+        rate_control_box.bind("<<ComboboxSelected>>", update_mode)
+        update_codec()
+        update_resolution()
+        update_mode()
+
+        buttons = tk.Frame(container, bg=PANEL)
+        buttons.grid(row=13, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        tk.Button(
+            buttons,
+            text="Cancel",
+            command=dialog.destroy,
+            bg=PANEL_LIGHT,
+            fg=TEXT,
+            activebackground=PANEL,
+            activeforeground=TEXT,
+            relief="flat",
+        ).pack(side="left")
+        tk.Button(
+            buttons,
+            text="Continue",
+            command=accept,
+            bg=ACCENT,
+            fg=TEXT,
+            activebackground=ACCENT_HOVER,
+            activeforeground=TEXT,
+            relief="flat",
+        ).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.grab_set()
+        dialog.wait_window()
+        return result[0]
+
+    def export_video(self):
+        if self.export_thread is not None and self.export_thread.is_alive():
+            self.set_status("A video export is already running")
+            return False
+
+        layers = self.workspace.timeline.layers
+        if not any(layer.clips for layer in layers):
+            messagebox.showerror(
+                "Could Not Export Video",
+                "Add at least one clip to the timeline before exporting.",
+                parent=self.root,
+            )
+            return False
+
+        settings = self._choose_export_settings()
+        if settings is None:
+            return False
+
+        if settings["mode"] == "Single Frame Image":
+            image_format = settings["image_format"]
+            extension = ".png" if image_format == "PNG" else ".jpg"
+            destination = filedialog.asksaveasfilename(
+                title="Export Playhead Frame",
+                defaultextension=extension,
+                filetypes=(
+                    ("PNG Image", "*.png"),
+                    ("JPEG Image", "*.jpg *.jpeg"),
+                ),
+                parent=self.root,
+            )
+            if not destination:
+                return False
+            if os.path.splitext(destination)[1].lower() not in (
+                (".png",) if image_format == "PNG" else (".jpg", ".jpeg")
+            ):
+                destination = os.path.splitext(destination)[0] + extension
+            try:
+                export_frame_image(
+                    copy.deepcopy(layers),
+                    self.workspace.timeline.current_time,
+                    settings["resolution"],
+                    destination,
+                    image_format,
+                )
+            except (OSError, ValueError, RuntimeError, cv2.error) as error:
+                messagebox.showerror(
+                    "Could Not Export Image",
+                    str(error),
+                    parent=self.root,
+                )
+                return False
+            self.set_status("Exported playhead frame: {}".format(os.path.basename(destination)))
+            messagebox.showinfo(
+                "Frame Export Complete",
+                "Saved {}".format(os.path.basename(destination)),
+                parent=self.root,
+            )
+            return True
+
+        extension = VIDEO_CODECS[settings["codec"]]["extension"]
+        destination = filedialog.asksaveasfilename(
+            title="Export Video",
+            defaultextension=extension,
+            filetypes=((settings["codec"], "*" + extension),),
+            parent=self.root,
+        )
+        if not destination:
+            return False
+        if os.path.splitext(destination)[1].lower() != extension:
+            destination = os.path.splitext(destination)[0] + extension
+
+        layers_snapshot = copy.deepcopy(layers)
+        resolution = settings["resolution"]
+        self.export_cancel_event = threading.Event()
+        self.export_message_queue = queue.Queue()
+
+        window = tk.Toplevel(self.root)
+        window.title("Exporting Video")
+        window.geometry("380x130")
+        window.resizable(False, False)
+        window.transient(self.root)
+        window.protocol("WM_DELETE_WINDOW", self._cancel_video_export)
+        window.configure(bg=BG)
+
+        self.export_progress_label = tk.Label(
+            window,
+            text="Preparing export...",
+            bg=BG,
+            fg=TEXT,
+            font=(FONT, 9),
+        )
+        self.export_progress_label.pack(fill="x", padx=16, pady=(16, 8))
+        self.export_progressbar = ttk.Progressbar(
+            window,
+            mode="determinate",
+            maximum=1,
+        )
+        self.export_progressbar.pack(fill="x", padx=16, pady=4)
+        self.export_cancel_button = tk.Button(
+            window,
+            text="Cancel",
+            command=self._cancel_video_export,
+            bg=PANEL_LIGHT,
+            fg=TEXT,
+            activebackground=PANEL,
+            activeforeground=TEXT,
+            relief="flat",
+        )
+        self.export_cancel_button.pack(pady=(8, 12))
+        self.export_progress_window = window
+
+        cancel_event = self.export_cancel_event
+        message_queue = self.export_message_queue
+
+        def run_export():
+            try:
+                frame_count = export_project_video(
+                    layers_snapshot,
+                    resolution,
+                    destination,
+                    fps=settings["fps"],
+                    codec=settings["codec"],
+                    encoder=settings["encoder"],
+                    profile=settings["profile"],
+                    rate_control=settings["rate_control"],
+                    quality=settings["quality"],
+                    bitrate_kbps=settings["bitrate_kbps"],
+                    on_progress=lambda complete, total: message_queue.put(
+                        ("progress", complete, total)
+                    ),
+                    cancel_event=cancel_event,
+                )
+            except ExportCancelled:
+                message_queue.put(("cancelled",))
+            except Exception as error:
+                message_queue.put(("error", error))
+            else:
+                message_queue.put(("complete", frame_count))
+
+        self.export_thread = threading.Thread(
+            target=run_export,
+            name="video-export",
+        )
+        self.export_thread.start()
+        self.set_status("Exporting video at {} fps".format(settings["fps"]))
+        self.root.after(100, self._poll_video_export)
+        return True
+
+    def _cancel_video_export(self):
+        if self.export_cancel_event is not None:
+            self.export_cancel_event.set()
+        if self.export_progress_label is not None:
+            self.export_progress_label.configure(text="Canceling export...")
+        if self.export_cancel_button is not None:
+            self.export_cancel_button.configure(state=tk.DISABLED)
+
+    def _poll_video_export(self):
+        if self._closing:
+            return
+
+        try:
+            while True:
+                message = self.export_message_queue.get_nowait()
+                message_type = message[0]
+                if message_type == "progress":
+                    _, complete, total = message
+                    if self.export_progress_label is not None:
+                        self.export_progress_label.configure(
+                            text="Rendering frame {} of {}".format(
+                                complete,
+                                total,
+                            )
+                        )
+                    if self.export_progressbar is not None:
+                        self.export_progressbar.configure(
+                            maximum=total,
+                            value=complete,
+                        )
+                elif message_type == "complete":
+                    _, frame_count = message
+                    self._finish_video_export(
+                        "complete",
+                        "Exported {} frames.".format(frame_count),
+                    )
+                    return
+                elif message_type == "cancelled":
+                    self._finish_video_export("cancelled")
+                    return
+                elif message_type == "error":
+                    self._finish_video_export("error", str(message[1]))
+                    return
+        except queue.Empty:
+            pass
+
+        if self.export_thread is not None and self.export_thread.is_alive():
+            self.root.after(100, self._poll_video_export)
+
+    def _finish_video_export(self, result, detail=None):
+        if self.export_progress_window is not None:
+            try:
+                if self.export_progress_window.winfo_exists():
+                    self.export_progress_window.destroy()
+            except tk.TclError:
+                pass
+
+        self.export_progress_window = None
+        self.export_progress_label = None
+        self.export_progressbar = None
+        self.export_cancel_button = None
+        self.export_thread = None
+        self.export_cancel_event = None
+
+        if result == "complete":
+            self.set_status(detail)
+            messagebox.showinfo(
+                "Video Export Complete",
+                detail,
+                parent=self.root,
+            )
+        elif result == "cancelled":
+            self.set_status("Video export canceled")
+        else:
+            self.set_status("Video export failed")
+            messagebox.showerror(
+                "Could Not Export Video",
+                detail,
+                parent=self.root,
+            )
 
     # ========================================================
     # STATUS BAR
@@ -1138,6 +1708,8 @@ class CameraViewerApp:
             return
 
         self._closing = True
+        if self.export_cancel_event is not None:
+            self.export_cancel_event.set()
 
         if self._notification_job is not None:
             try:

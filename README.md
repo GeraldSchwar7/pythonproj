@@ -3,7 +3,7 @@
 Wohoo, importing a lot of stuff. 
 
 ```powershell
-testing.venv\Scripts\python.exe -m pip install opencv-python mediapipe pyautogui pillow numpy onnxruntime torch transformers ultralytics onnx onnxscript onnxslim safetensors
+testing.venv\Scripts\python.exe -m pip install opencv-python mediapipe pyautogui pillow numpy imageio-ffmpeg onnxruntime torch transformers ultralytics onnx onnxscript onnxslim safetensors
 ```
 
 ## Application Libraries
@@ -13,6 +13,7 @@ testing.venv\Scripts\python.exe -m pip install opencv-python mediapipe pyautogui
 | `opencv-python` | `import cv2` | Camera capture, image processing, DNN inference, and video metadata |
 | `numpy` | `import numpy as np` | Image arrays, depth maps, masks, and numerical processing |
 | `pillow` | `from PIL import Image, ImageTk` | Tkinter image display and PNG/RGBA export |
+| `imageio-ffmpeg` | `import imageio_ffmpeg` | Bundled FFmpeg executable for configurable video encoding |
 | `mediapipe` | `import mediapipe as mp` | Hand tracking and MediaPipe Tasks |
 | `pyautogui` | `import pyautogui` | Gesture-controller mouse and keyboard automation |
 
@@ -39,6 +40,14 @@ path relative to the project file when possible; keep those source files
 available when moving a project. Generated scene-separation images are bundled
 inside the project file.
 
+## Video export
+
+Choose **Export Video...** from the Project menu to open export settings for
+frame rate, resolution, codec, encoder, profile, and constant-quality or
+constant-bitrate rate control. Video renders run in the background and can be
+canceled; they end at the last timeline clip and do not include audio. The same
+dialog can export the composited frame at the playhead as a PNG or JPEG.
+
 ## Startup checks
 
 The application shows a loading screen while it checks required Python imports,
@@ -61,4 +70,13 @@ Layers expose `set_keyframe(property_name, time, value)` and
 are project seconds; tracks support linear interpolation for numeric values and
 step interpolation for discrete values. Keyframes are included in project files
 and timeline undo snapshots. The viewport evaluates tracks for layer visibility,
-transforms, opacity, and HSV values. There is not yet a keyframe-editing UI.
+transforms, opacity, and HSV values. The Hue/Saturation/Value controls can
+edit HSV keys; a general timeline keyframe lane and interpolation editor are
+not available.
+
+## Viewport transforms
+
+Use **Select** to choose a visible layer in the viewport, **Move** to drag it,
+and **Resize** to drag a corner handle for uniform scaling. If a transform
+property already has keyframes, the edit updates that property at the playhead;
+completed drags are recorded in timeline undo history.

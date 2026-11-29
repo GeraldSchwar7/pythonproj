@@ -105,6 +105,7 @@ class DisplayPanel(tk.Frame):
         self._video_frame_cache = {}
         self._still_image_cache = OrderedDict()
         self._still_photo_cache = OrderedDict()
+        self.transform_handler = None
 
         # ==================================================
         # CAMERA WINDOW
@@ -332,6 +333,9 @@ class DisplayPanel(tk.Frame):
         )
 
         self.render_viewport()
+
+    def set_transform_handler(self, handler):
+        self.transform_handler = handler
 
     # ======================================================
     # VIEWPORT TIME
@@ -756,12 +760,15 @@ class DisplayPanel(tk.Frame):
             )
 
             self._draw_viewport_bounds(width, height)
+            if getattr(self, "transform_handler", None) is not None:
+                self.transform_handler.set_geometry(preview_scale, [])
             return
 
         # ==================================================
         # RENDER ACTIVE LAYERS
         # ==================================================
 
+        layer_bounds = []
         for (
             layer,
             clip
@@ -814,16 +821,32 @@ class DisplayPanel(tk.Frame):
                 # POSITION
                 # ------------------------------------------
 
-                self.viewport_canvas.create_image(
+                center_x = (
                     width / 2
-                    + self._layer_property(layer, "x") * preview_scale,
-
+                    + self._layer_property(layer, "x") * preview_scale
+                )
+                center_y = (
                     height / 2
-                    + self._layer_property(layer, "y") * preview_scale,
-
+                    + self._layer_property(layer, "y") * preview_scale
+                )
+                self.viewport_canvas.create_image(
+                    center_x,
+                    center_y,
                     image=photo,
-
-                    anchor="center"
+                    anchor="center",
+                )
+                image_width = photo.width()
+                image_height = photo.height()
+                layer_bounds.append(
+                    (
+                        layer,
+                        (
+                            center_x - image_width / 2,
+                            center_y - image_height / 2,
+                            center_x + image_width / 2,
+                            center_y + image_height / 2,
+                        ),
+                    )
                 )
 
             except Exception as error:
@@ -835,6 +858,8 @@ class DisplayPanel(tk.Frame):
                 )
 
         self._draw_viewport_bounds(width, height)
+        if getattr(self, "transform_handler", None) is not None:
+            self.transform_handler.set_geometry(preview_scale, layer_bounds)
 
     def _draw_viewport_bounds(self, width, height):
         self.viewport_canvas.create_rectangle(

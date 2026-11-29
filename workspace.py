@@ -36,6 +36,7 @@ from scene_separation import SceneSeparationWindow
 from media_clip import MediaClip
 from layer import Layer
 from keyframes import KeyframeTrack
+from transform_handler import TransformHandler
 
 
 def _create_paned_window(parent, orient):
@@ -250,6 +251,17 @@ class Workspace(tk.Frame):
             pady=(0, 7),
         )
 
+        self.transform_handler = TransformHandler(
+            self.display.viewport_canvas,
+            get_tool=lambda: self.timeline.current_tool,
+            get_selected_layer=lambda: self.timeline.selected_layer,
+            get_current_time=lambda: self.timeline.current_time,
+            select_layer=self._on_viewport_layer_selected,
+            on_transform_changed=self._on_viewport_transform_changed,
+            on_transform_finished=self.timeline._notify_timeline_changed,
+        )
+        self.display.set_transform_handler(self.transform_handler)
+
         self.bind("<Configure>", self._schedule_initial_sashes, add="+")
 
         # ==================================================
@@ -304,6 +316,7 @@ class Workspace(tk.Frame):
 
     def _on_tool_selected(self, tool_name):
         self.timeline.set_tool(tool_name)
+        self.display.render_viewport()
         instructions = {
             "Copy": "Copy: click a timeline clip",
             "Cut": "Cut: click the clip where it should split",
@@ -333,6 +346,14 @@ class Workspace(tk.Frame):
     def _notify_project_modified(self):
         if self.on_project_modified is not None:
             self.on_project_modified()
+
+    def _on_viewport_layer_selected(self, layer):
+        self.timeline.select_layer(layer)
+        self.display.render_viewport()
+
+    def _on_viewport_transform_changed(self):
+        self.display.render_viewport()
+        self._notify_project_modified()
 
     def get_project_state(self):
         timeline = self.timeline

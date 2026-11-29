@@ -215,6 +215,15 @@ class TimelinePanel(tk.Frame):
             self.on_calibrate()
 
     def select_layer(self, layer):
+        if layer is None:
+            if self.selected_layer is None:
+                return
+            self.selected_layer = None
+            self.redraw()
+            if self.on_layer_selected is not None:
+                self.on_layer_selected(None)
+            return
+
         if layer not in self.layers or layer is self.selected_layer:
             return
 

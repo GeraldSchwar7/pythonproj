@@ -286,7 +286,7 @@ def is_valid_contour_edit(source_points, target_points):
 def remove_redundant_contour_points(
     source_points,
     target_points,
-    tolerance=0.75,
+    tolerance=1e-6,
 ):
     if len(source_points) != len(target_points):
         raise ValueError("Source and edited contours must have matching points")
@@ -367,27 +367,23 @@ def compose_layer_masks(back_to_front_masks):
     return composed
 
 
-def propagate_layer_mask_change(
-    back_to_front_masks,
-    previous_masks,
-    changed_index,
-):
-    if len(previous_masks) != len(back_to_front_masks):
-        raise ValueError("Previous and current layer counts must match")
-    if not 0 <= changed_index < len(back_to_front_masks):
-        raise ValueError("Changed layer index is out of range")
+def masks_for_layer_export(back_to_front_masks):
+    if not back_to_front_masks:
+        return []
 
-    candidates = [mask.copy() for mask in back_to_front_masks]
-    composed = compose_layer_masks(candidates)
-    if changed_index > 0:
-        released = (
-            (previous_masks[changed_index] > 0)
-            & (composed[changed_index] == 0)
-        )
-        if released.any():
-            candidates[changed_index - 1][released] = 1.0
-            composed = compose_layer_masks(candidates)
-    return candidates, composed
+    shape = back_to_front_masks[0].shape
+    masks = []
+    for mask in back_to_front_masks:
+        if mask.shape != shape:
+            raise ValueError("All layer masks must have the same dimensions")
+        masks.append(mask.copy())
+
+    if len(masks) > 1:
+        covered = np.zeros(shape, dtype=bool)
+        for mask in masks[1:]:
+            covered |= mask > 0
+        masks[0] = (~covered).astype(np.float32)
+    return masks
 
 
 def _draw_mask_contours(mask, contours):
@@ -438,6 +434,7 @@ class SceneSeparationWindow(tk.Toplevel):
         self.mask_target_contours = []
         self.mesh_editing = False
         self._mesh_edit_start_masks = None
+        self._mesh_edit_start_contours = None
         self._mesh_edit_changed_indices = set()
         self._dragged_mesh_node = None
         self._preview_bounds = None
@@ -714,6 +711,7 @@ class SceneSeparationWindow(tk.Toplevel):
 
         self.mesh_editing = False
         self._mesh_edit_start_masks = None
+        self._mesh_edit_start_contours = None
         self._mesh_edit_changed_indices.clear()
         self._dragged_mesh_node = None
         self.mesh_edit_button.configure(text="Edit Mask Mesh")
@@ -862,6 +860,7 @@ class SceneSeparationWindow(tk.Toplevel):
         self.mask_source_contours = []
         self.mask_target_contours = []
         self._mesh_edit_start_masks = None
+        self._mesh_edit_start_contours = None
         self._mesh_edit_changed_indices.clear()
         self.preview_photos = []
         self.destroy()
@@ -1117,17 +1116,16 @@ class SceneSeparationWindow(tk.Toplevel):
         object_count = max(1, layer_count - 1)
         selected_masks = ranked_masks[:object_count]
         for index, (_, mask) in enumerate(selected_masks):
-            available = mask.astype(bool) & ~covered
-            available = self._soften_mask(available)
-            rgba = self._mask_rgba(frame, available)
+            source_mask = self._soften_mask(mask.astype(bool))
+            rgba = self._mask_rgba(frame, source_mask)
             layers.append(
                 (
                     "Object {}".format(index + 1),
                     rgba,
-                    available,
+                    source_mask,
                 )
             )
-            covered |= available
+            covered |= source_mask.astype(bool)
 
         if len(selected_masks) < object_count:
             remaining_depth_slots = object_count - len(selected_masks)
@@ -1243,17 +1241,19 @@ class SceneSeparationWindow(tk.Toplevel):
         self.processing = False
         self.source_frame = frame
         self.depth_map = depth
-        masks = compose_layer_masks([mask for _, _, mask in layers])
+        source_masks = [mask.copy() for _, _, mask in layers]
+        visible_masks = compose_layer_masks(source_masks)
         self.layer_masks = []
-        for (name, _, _), mask in zip(layers, masks):
+        for (name, _, _), mask in zip(layers, visible_masks):
             self.layer_masks.append(
                 (name, self._mask_rgba(frame, mask), mask)
             )
-        self.base_layer_masks = [mask.copy() for mask in masks]
-        self.deformed_layer_masks = [mask.copy() for mask in masks]
+        # Keep source coverage separate from the masks clipped for display.
+        self.base_layer_masks = [mask.copy() for mask in visible_masks]
+        self.deformed_layer_masks = [mask.copy() for mask in source_masks]
         self.mask_source_contours = [
             extract_mask_contours(mask)
-            for mask in masks
+            for mask in visible_masks
         ]
         self.mask_target_contours = [
             copy_mask_contours(contours)
@@ -1261,6 +1261,7 @@ class SceneSeparationWindow(tk.Toplevel):
         ]
         self.mesh_editing = False
         self._mesh_edit_start_masks = None
+        self._mesh_edit_start_contours = None
         self._mesh_edit_changed_indices.clear()
         self._dragged_mesh_node = None
         self.processing_status.set(
@@ -1309,6 +1310,10 @@ class SceneSeparationWindow(tk.Toplevel):
                 mask.copy()
                 for _, _, mask in self.layer_masks
             ]
+            self._mesh_edit_start_contours = [
+                copy_mask_contours(contours)
+                for contours in self.mask_source_contours
+            ]
             self._mesh_edit_changed_indices.clear()
             self._dragged_mesh_node = None
 
@@ -1341,12 +1346,16 @@ class SceneSeparationWindow(tk.Toplevel):
             return
 
         index = max(0, min(self.preview_layer, len(self.layer_masks) - 1))
+        if self._mesh_edit_start_contours is None:
+            raise RuntimeError("Cannot reset a mesh without its starting contours")
         self.mask_target_contours[index] = copy_mask_contours(
-            self.mask_source_contours[index]
+            self._mesh_edit_start_contours[index]
+        )
+        self.mask_source_contours[index] = copy_mask_contours(
+            self._mesh_edit_start_contours[index]
         )
         name, _, _ = self.layer_masks[index]
         mask = self.base_layer_masks[index].copy()
-        self.deformed_layer_masks[index] = mask
         self.layer_masks[index] = (
             name,
             self._mask_rgba(self.source_frame, mask),
@@ -1514,7 +1523,6 @@ class SceneSeparationWindow(tk.Toplevel):
             self.base_layer_masks[index].shape,
             self.mask_target_contours[index],
         )
-        self.deformed_layer_masks[index] = mask
         name, _, _ = self.layer_masks[index]
         self.layer_masks[index] = (
             name,
@@ -1526,8 +1534,16 @@ class SceneSeparationWindow(tk.Toplevel):
     def _commit_mesh_edits(self):
         if not self._mesh_edit_changed_indices:
             self._mesh_edit_start_masks = None
+            self._mesh_edit_start_contours = None
             return
 
+        if (
+            self._mesh_edit_start_masks is None
+            or self._mesh_edit_start_contours is None
+        ):
+            raise RuntimeError("Cannot commit mesh edits without their starting masks")
+
+        edited_visible_masks = {}
         for index in self._mesh_edit_changed_indices:
             source_contours = copy_mask_contours(
                 self.mask_source_contours[index]
@@ -1559,29 +1575,42 @@ class SceneSeparationWindow(tk.Toplevel):
             if removed_points:
                 self.mask_source_contours[index] = source_contours
                 self.mask_target_contours[index] = target_contours
-                self.deformed_layer_masks[index] = rasterize_mask_contours(
-                    self.base_layer_masks[index].shape,
-                    target_contours,
-                )
-                name, _, _ = self.layer_masks[index]
-                mask = self.deformed_layer_masks[index]
-                self.layer_masks[index] = (
-                    name,
-                    self._mask_rgba(self.source_frame, mask),
-                    mask,
-                )
 
-        candidates = self.deformed_layer_masks
-        previous_masks = self._mesh_edit_start_masks
-        masks = compose_layer_masks(candidates)
-        for index in sorted(self._mesh_edit_changed_indices, reverse=True):
-            candidates, masks = propagate_layer_mask_change(
-                candidates,
-                previous_masks,
-                index,
+            previous_visible_mask = self._mesh_edit_start_masks[index]
+            starting_mask = rasterize_mask_contours(
+                self.base_layer_masks[index].shape,
+                self._mesh_edit_start_contours[index],
             )
+            target_mask = rasterize_mask_contours(
+                self.base_layer_masks[index].shape,
+                self.mask_target_contours[index],
+            )
+            edited_visible_mask = previous_visible_mask.copy()
+            removed_pixels = (starting_mask > 0) & (target_mask == 0)
+            added_pixels = (starting_mask == 0) & (target_mask > 0)
+            edited_visible_mask[removed_pixels] = 0.0
+            edited_visible_mask[added_pixels] = 1.0
+            edited_visible_masks[index] = edited_visible_mask
+            source_mask = self.deformed_layer_masks[index]
+            # Retain source pixels hidden by upper layers during visible edits.
+            preserved_hidden_mask = (
+                (source_mask > 0) & (previous_visible_mask == 0)
+            )
+            self.deformed_layer_masks[index] = np.logical_or(
+                preserved_hidden_mask,
+                edited_visible_mask > 0,
+            ).astype(np.float32)
 
-        self.deformed_layer_masks = candidates
+        for index in sorted(self._mesh_edit_changed_indices, reverse=True):
+            if index == 0:
+                continue
+            cleared = (
+                (self._mesh_edit_start_masks[index] > 0)
+                & (edited_visible_masks[index] == 0)
+            )
+            self.deformed_layer_masks[index - 1][cleared] = 1.0
+
+        masks = compose_layer_masks(self.deformed_layer_masks)
         for index, ((name, _, _), mask) in enumerate(
             zip(self.layer_masks, masks)
         ):
@@ -1591,21 +1620,17 @@ class SceneSeparationWindow(tk.Toplevel):
                 mask,
             )
 
-        indices_to_rebase = {
-            index
-            for changed_index in self._mesh_edit_changed_indices
-            for index in range(changed_index)
-        }
-        indices_to_rebase.difference_update(self._mesh_edit_changed_indices)
-        for index in indices_to_rebase:
-            mask = masks[index]
-            self.base_layer_masks[index] = mask.copy()
-            self.deformed_layer_masks[index] = mask.copy()
-            self.mask_source_contours[index] = extract_mask_contours(mask)
-            self.mask_target_contours[index] = copy_mask_contours(
-                self.mask_source_contours[index]
-            )
+        self.base_layer_masks = [mask.copy() for mask in masks]
+        self.mask_source_contours = [
+            extract_mask_contours(mask)
+            for mask in masks
+        ]
+        self.mask_target_contours = [
+            copy_mask_contours(contours)
+            for contours in self.mask_source_contours
+        ]
         self._mesh_edit_start_masks = None
+        self._mesh_edit_start_contours = None
         self._mesh_edit_changed_indices.clear()
 
     def _export_layers(self):
@@ -1641,7 +1666,15 @@ class SceneSeparationWindow(tk.Toplevel):
         exported_layers = []
 
         try:
-            for index, (name, rgba, _) in enumerate(self.layer_masks):
+            export_masks = masks_for_layer_export(
+                self.deformed_layer_masks
+            )
+            if len(export_masks) != len(self.layer_masks):
+                raise ValueError("Scene layer mask counts do not match")
+
+            for index, ((name, _, _), mask) in enumerate(
+                zip(self.layer_masks, export_masks)
+            ):
                 safe_name = "".join(
                     character
                     if character.isalnum() or character in " -_"
@@ -1657,7 +1690,10 @@ class SceneSeparationWindow(tk.Toplevel):
                     session_dir,
                     "{}_{}.png".format(segment_number, safe_name),
                 )
-                Image.fromarray(rgba, mode="RGBA").save(
+                Image.fromarray(
+                    self._mask_rgba(self.source_frame, mask),
+                    mode="RGBA",
+                ).save(
                     output_path
                 )
                 exported_layers.append(

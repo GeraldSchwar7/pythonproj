@@ -32,6 +32,7 @@ REQUIRED_MODULES = (
     "mediapipe.tasks.python.vision",
     "pyautogui",
     "numpy",
+    "imageio_ffmpeg",
     "PIL",
     "PIL.Image",
     "PIL.ImageTk",

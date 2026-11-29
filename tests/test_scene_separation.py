@@ -1,9 +1,11 @@
+import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from scene_separation import (
     SceneSeparationWindow,
@@ -13,8 +15,8 @@ from scene_separation import (
     extract_mask_contours,
     insert_contour_point,
     is_valid_contour_edit,
+    masks_for_layer_export,
     normalize_mask_edges,
-    propagate_layer_mask_change,
     rasterize_mask_contours,
     remove_redundant_contour_points,
 )
@@ -257,6 +259,7 @@ class MaskContourTests(unittest.TestCase):
         window.mask_source_contours = [copy_mask_contours(contours)]
         window.mask_target_contours = [copy_mask_contours(contours)]
         window._mesh_edit_start_masks = [mask.copy()]
+        window._mesh_edit_start_contours = [copy_mask_contours(contours)]
         window._mesh_edit_changed_indices = {0}
         window.layer_masks = [
             ("Mask", window._mask_rgba(frame, mask), mask.copy())
@@ -291,6 +294,10 @@ class MaskContourTests(unittest.TestCase):
             moved_front,
         ]
         window._mesh_edit_start_masks = [back.copy(), front.copy()]
+        window._mesh_edit_start_contours = [
+            copy_mask_contours(back_contours),
+            copy_mask_contours(front_contours),
+        ]
         window._mesh_edit_changed_indices = {1}
         window.mesh_editing = True
         window.mesh_edit_button = Mock()
@@ -324,15 +331,10 @@ class MaskContourTests(unittest.TestCase):
         middle[2:6, 2:6] = 1.0
         front[3:7, 3:7] = 1.0
 
-        previous_masks = compose_layer_masks([back, middle, front])
         updated_front = np.zeros_like(front)
         updated_front[:2, :2] = 1.0
-        candidates = [mask.copy() for mask in previous_masks]
-        candidates[2] = updated_front
-        _, (back_mask, middle_mask, front_mask) = propagate_layer_mask_change(
-            candidates,
-            previous_masks,
-            2,
+        back_mask, middle_mask, front_mask = compose_layer_masks(
+            [back, middle, updated_front]
         )
 
         self.assertEqual(front_mask[0, 0], 1.0)
@@ -342,6 +344,210 @@ class MaskContourTests(unittest.TestCase):
         np.testing.assert_array_equal(
             back_mask + middle_mask + front_mask,
             np.ones_like(back),
+        )
+
+    def test_export_masks_keep_underlap_and_fill_uncovered_background(self):
+        background = np.zeros((8, 8), dtype=np.float32)
+        middle = np.zeros_like(background)
+        front = np.zeros_like(background)
+        middle[2:6, 2:6] = 1.0
+        front[3:7, 3:7] = 1.0
+
+        visible = compose_layer_masks([background, middle, front])
+        exported = masks_for_layer_export([background, middle, front])
+
+        self.assertEqual(visible[1][4, 4], 0.0)
+        self.assertEqual(exported[1][4, 4], 1.0)
+        self.assertEqual(exported[0][0, 0], 1.0)
+        self.assertEqual(exported[0][4, 4], 0.0)
+
+    def test_exported_layers_retain_hidden_underlap(self):
+        frame = np.zeros((8, 8, 3), dtype=np.uint8)
+        background = np.zeros((8, 8), dtype=np.float32)
+        middle = np.zeros_like(background)
+        front = np.zeros_like(background)
+        middle[2:6, 2:6] = 1.0
+        front[3:7, 3:7] = 1.0
+        visible = compose_layer_masks([background, middle, front])
+
+        with tempfile.TemporaryDirectory() as cache_root:
+            window = SceneSeparationWindow.__new__(SceneSeparationWindow)
+            window.layer_masks = [
+                (name, window._mask_rgba(frame, mask), mask)
+                for name, mask in zip(
+                    ("Background", "Middle", "Foreground"),
+                    visible,
+                )
+            ]
+            window.deformed_layer_masks = [background, middle, front]
+            window.mesh_editing = False
+            window.source_frame = frame
+            window.original_layer_name = "Source"
+            window.processing_status = Mock()
+            window.on_add_layers = Mock()
+
+            with patch(
+                "scene_separation.get_scene_separation_cache_root",
+                return_value=cache_root,
+            ):
+                window._export_layers()
+
+            exported = window.on_add_layers.call_args.args[0]
+            with Image.open(exported[1][1]) as middle_layer:
+                self.assertEqual(middle_layer.getpixel((4, 4))[3], 255)
+            with Image.open(exported[0][1]) as background_layer:
+                self.assertEqual(background_layer.getpixel((0, 0))[3], 255)
+
+    def test_instance_layers_preserve_occluded_source_mask_regions(self):
+        frame = np.zeros((12, 12, 3), dtype=np.uint8)
+        depth = np.full((12, 12), 0.5, dtype=np.float32)
+        first = np.zeros((12, 12), dtype=np.uint8)
+        second = np.zeros_like(first)
+        first[2:8, 2:8] = 1
+        second[5:10, 5:10] = 1
+
+        window = SceneSeparationWindow.__new__(SceneSeparationWindow)
+        window._soften_mask = lambda mask: mask.astype(np.float32)
+        window._mask_rgba = lambda source, mask: np.dstack(
+            (source, (mask * 255).astype(np.uint8))
+        )
+
+        layers = window._build_instance_layers(
+            frame,
+            depth,
+            [first, second],
+            layer_count=3,
+        )
+
+        object_layers = [
+            mask
+            for name, _, mask in layers
+            if name.startswith("Object ")
+        ]
+        self.assertEqual(len(object_layers), 2)
+        self.assertEqual(object_layers[0][6, 6], 1.0)
+        self.assertEqual(object_layers[1][6, 6], 1.0)
+
+    def test_publishing_masks_keeps_source_coverage_separate_from_visible_masks(self):
+        frame = np.zeros((12, 12, 3), dtype=np.uint8)
+        depth = np.zeros((12, 12), dtype=np.float32)
+        background = np.zeros((12, 12), dtype=np.float32)
+        middle = np.zeros_like(background)
+        front = np.zeros_like(background)
+        middle[2:9, 2:9] = 1.0
+        front[5:11, 5:11] = 1.0
+        source_masks = [background, middle, front]
+
+        window = SceneSeparationWindow.__new__(SceneSeparationWindow)
+        window._mesh_edit_changed_indices = set()
+        window.processing_status = Mock()
+        window.mesh_edit_button = Mock()
+        window._render_layer_buttons = Mock()
+        window.preview_canvas = Mock()
+        window.preview_photos = []
+        window._redraw_preview = Mock()
+
+        window._publish_result(
+            frame,
+            depth,
+            [
+                (name, window._mask_rgba(frame, mask), mask)
+                for name, mask in zip(
+                    ("Background", "Middle", "Foreground"),
+                    source_masks,
+                )
+            ],
+        )
+
+        self.assertEqual(window.deformed_layer_masks[1][6, 6], 1.0)
+        self.assertEqual(window.layer_masks[1][2][6, 6], 0.0)
+        self.assertEqual(window.layer_masks[2][2][6, 6], 1.0)
+        np.testing.assert_array_equal(
+            window.base_layer_masks[1],
+            window.layer_masks[1][2],
+        )
+
+    def test_foreground_edit_transfers_cleared_pixels_to_next_layer_back(self):
+        frame = np.zeros((12, 12, 3), dtype=np.uint8)
+        background = np.zeros((12, 12), dtype=np.float32)
+        middle = np.zeros_like(background)
+        middle[3:9, 3:9] = 1.0
+        front = np.zeros_like(background)
+        front[5:11, 5:11] = 1.0
+        updated_front = np.zeros_like(front)
+        updated_front[7:11, 7:11] = 1.0
+        source_masks = [background, middle, front]
+        initial_visible = compose_layer_masks(source_masks)
+
+        window = SceneSeparationWindow.__new__(SceneSeparationWindow)
+        window.source_frame = frame
+        window.base_layer_masks = [mask.copy() for mask in initial_visible]
+        window.deformed_layer_masks = [mask.copy() for mask in source_masks]
+        window.mask_source_contours = [
+            extract_mask_contours(mask)
+            for mask in initial_visible
+        ]
+        window.mask_target_contours = [
+            copy_mask_contours(contours)
+            for contours in window.mask_source_contours
+        ]
+        window._mesh_edit_start_masks = [
+            mask.copy()
+            for mask in initial_visible
+        ]
+        window._mesh_edit_start_contours = [
+            copy_mask_contours(contours)
+            for contours in window.mask_source_contours
+        ]
+        window.mask_target_contours[2] = extract_mask_contours(updated_front)
+        window.deformed_layer_masks[2] = updated_front.copy()
+        window._mesh_edit_changed_indices = {2}
+        window.layer_masks = [
+            (
+                "Layer {}".format(index),
+                window._mask_rgba(frame, mask),
+                mask.copy(),
+            )
+            for index, mask in enumerate(initial_visible)
+        ]
+
+        window._commit_mesh_edits()
+
+        self.assertEqual(window.deformed_layer_masks[1][5, 10], 1.0)
+        self.assertEqual(window.layer_masks[1][2][6, 6], 1.0)
+        self.assertEqual(window.layer_masks[1][2][5, 10], 1.0)
+        self.assertEqual(window.layer_masks[0][2][5, 10], 0.0)
+        np.testing.assert_array_equal(
+            rasterize_mask_contours(
+                background.shape,
+                window.mask_source_contours[1],
+            ),
+            window.layer_masks[1][2],
+        )
+        np.testing.assert_array_equal(
+            sum(layer[2] for layer in window.layer_masks),
+            np.ones_like(background),
+        )
+
+        underlying_source = window.deformed_layer_masks[1].copy()
+        window._mesh_edit_start_masks = [
+            layer[2].copy()
+            for layer in window.layer_masks
+        ]
+        window._mesh_edit_start_contours = [
+            copy_mask_contours(contours)
+            for contours in window.mask_source_contours
+        ]
+        window._mesh_edit_changed_indices = {1}
+        window._commit_mesh_edits()
+
+        np.testing.assert_array_equal(
+            window.deformed_layer_masks[1],
+            underlying_source,
+        )
+        np.testing.assert_array_equal(
+            sum(layer[2] for layer in window.layer_masks),
+            np.ones_like(background),
         )
 
 
