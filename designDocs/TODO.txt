@@ -1,6 +1,3 @@
-- Stabilize Mouse Acceleration
-- Dragging
-- Tools + Functionality
 - Particle System
 - Hue and Saturation (halfway implemented)
 - Masking
