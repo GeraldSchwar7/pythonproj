@@ -34,7 +34,8 @@ class AssetBrowser(tk.Frame):
     def __init__(
         self,
         parent,
-        on_asset_drop=None
+        on_asset_drop=None,
+        on_asset_added=None,
     ):
 
         super().__init__(
@@ -57,6 +58,7 @@ class AssetBrowser(tk.Frame):
         self.on_asset_drop = (
             on_asset_drop
         )
+        self.on_asset_added = on_asset_added
 
         self.drag_path = None
         self.drag_ghost = None
@@ -176,7 +178,8 @@ class AssetBrowser(tk.Frame):
 
     def add_asset(
         self,
-        file_path
+        file_path,
+        notify=True,
     ):
 
         extension = (
@@ -199,7 +202,7 @@ class AssetBrowser(tk.Frame):
                 file_path
             )
 
-            return
+            return False
 
         try:
 
@@ -311,12 +314,51 @@ class AssetBrowser(tk.Frame):
                 self._finish_drag
             )
 
+            if notify and self.on_asset_added is not None:
+                self.on_asset_added()
+            return True
+
         except Exception as error:
 
             print(
                 "Could not load media:",
                 error
             )
+            return False
+
+    def replace_assets(self, file_paths):
+        validated_paths = list(file_paths)
+        for file_path in validated_paths:
+            extension = os.path.splitext(file_path)[1].lower()
+            if (
+                extension not in IMAGE_EXTENSIONS
+                and extension not in VIDEO_EXTENSIONS
+            ):
+                raise ValueError(
+                    "Unsupported project media: {}".format(file_path)
+                )
+            try:
+                self._make_thumbnail(file_path, extension)
+            except (OSError, ValueError, cv2.error) as error:
+                raise OSError(
+                    "Could not read project media {}: {}".format(
+                        file_path,
+                        error,
+                    )
+                ) from error
+
+        for child in self.thumbnail_frame.winfo_children():
+            child.destroy()
+        self.assets = []
+        self.asset_buttons = []
+        self.thumbnail_images = []
+        self.asset_count_label.configure(text="0 ITEMS")
+
+        for file_path in validated_paths:
+            if not self.add_asset(file_path, notify=False):
+                raise OSError(
+                    "Could not restore project media: {}".format(file_path)
+                )
 
     # ======================================================
     # CREATE THUMBNAIL

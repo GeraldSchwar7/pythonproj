@@ -2,6 +2,8 @@
 # LAYER MODEL
 # ============================================================
 
+from keyframes import KeyframeTrack
+
 
 class Layer:
 
@@ -24,6 +26,10 @@ class Layer:
 
         self.scale = 1.0
         self.opacity = 1.0
+        self.hue_shift = 0.0
+        self.saturation = 1.0
+        self.value = 1.0
+        self.keyframe_tracks = {}
 
         # ==================================================
         # TIMELINE MEDIA
@@ -83,3 +89,33 @@ class Layer:
                 return clip
 
         return None
+
+    def set_keyframe(
+        self,
+        property_name,
+        time,
+        value,
+        interpolation="linear",
+    ):
+        if not isinstance(property_name, str) or not property_name:
+            raise ValueError("A keyframe property name must be non-empty.")
+        track = self.keyframe_tracks.setdefault(
+            property_name,
+            KeyframeTrack(),
+        )
+        track.set_keyframe(time, value, interpolation)
+
+    def remove_keyframe(self, property_name, time):
+        track = self.keyframe_tracks.get(property_name)
+        if track is None or not track.remove_keyframe(time):
+            return False
+        if not track.keyframes:
+            del self.keyframe_tracks[property_name]
+        return True
+
+    def evaluate_property(self, property_name, time, default=None):
+        current_value = getattr(self, property_name, default)
+        track = self.keyframe_tracks.get(property_name)
+        if track is None:
+            return current_value
+        return track.evaluate(time, current_value)

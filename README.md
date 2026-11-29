@@ -28,3 +28,37 @@ testing.venv\Scripts\python.exe -m pip install opencv-python mediapipe pyautogui
 | `onnxscript` | `import onnxscript` | ONNX model export support |
 | `onnxslim` | `from onnxslim import slim` | ONNX model optimization |
 | `safetensors` | `import safetensors` | Safe model-weight support |
+
+## Project files
+
+Use the **Project** menu or Ctrl+N, Ctrl+O, Ctrl+S, and Ctrl+Shift+S to create,
+open, save, and save a copy of a project. Project files use the `.monday`
+extension and preserve the media library, timeline clips, layer settings,
+playhead, and viewport resolution. Original imported media remains linked by a
+path relative to the project file when possible; keep those source files
+available when moving a project. Generated scene-separation images are bundled
+inside the project file.
+
+## Startup checks
+
+The application shows a loading screen while it checks required Python imports,
+bundled model files, camera availability, and cache-directory access. It clears
+`scene_separation_cache` on every launch. Scene-separation images needed by a
+saved project are restored from that project when it is opened. Startup enables
+OpenCV optimizations without changing camera or gesture frame rates.
+
+## Layer color adjustment
+
+Select a layer and choose **Hue/Saturation** in the Inspector to adjust hue
+(-180 to +180 degrees), saturation (0-200%), and value/brightness (0-200%).
+Changes apply live to that layer in the viewport, can be reset, and are saved
+with the project.
+
+## Keyframe foundation
+
+Layers expose `set_keyframe(property_name, time, value)` and
+`evaluate_property(property_name, time)` for future animated properties. Times
+are project seconds; tracks support linear interpolation for numeric values and
+step interpolation for discrete values. Keyframes are included in project files
+and timeline undo snapshots. The viewport evaluates tracks for layer visibility,
+transforms, opacity, and HSV values. There is not yet a keyframe-editing UI.

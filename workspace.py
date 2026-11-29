@@ -1,6 +1,16 @@
 import tkinter as tk
 
-from settings import BG
+from settings import (
+    ACCENT,
+    BG,
+    BORDER,
+    FONT,
+    PANEL,
+    PANEL_LIGHT,
+    TEXT,
+    TEXT_DIM,
+    flat_button,
+)
 
 from asset_browser import (
     AssetBrowser
@@ -25,6 +35,21 @@ from layer_effects_panel import (
 from scene_separation import SceneSeparationWindow
 from media_clip import MediaClip
 from layer import Layer
+from keyframes import KeyframeTrack
+
+
+def _create_paned_window(parent, orient):
+    return tk.PanedWindow(
+        parent,
+        orient=orient,
+        # Defer panel reflow until release to avoid redraw artifacts.
+        opaqueresize=False,
+        background=BORDER,
+        borderwidth=0,
+        relief="flat",
+        sashwidth=6,
+        sashrelief="flat",
+    )
 
 
 class Workspace(tk.Frame):
@@ -34,7 +59,9 @@ class Workspace(tk.Frame):
         parent,
         on_status=None,
         on_hand_control_toggle=None,
-        on_calibrate=None
+        on_calibrate=None,
+        viewport_resolution=(1920, 1080),
+        on_project_modified=None,
     ):
 
         super().__init__(
@@ -43,43 +70,64 @@ class Workspace(tk.Frame):
         )
 
         self.on_status = on_status
+        self.on_project_modified = on_project_modified
         self.scene_separation_windows = []
+        self._initial_sashes_set = False
+        self._initial_sash_job = None
 
-        # ==================================================
-        # GRID
-        # ==================================================
-
-        # Assets / tools
-        self.grid_columnconfigure(
-            0,
-            weight=1,
-            minsize=205
+        self.column_panes = _create_paned_window(
+            self,
+            tk.HORIZONTAL,
         )
+        self.column_panes.pack(fill="both", expand=True)
 
-        # Main editor
-        self.grid_columnconfigure(
-            1,
-            weight=5,
-            minsize=380
+        self.left_panes = _create_paned_window(
+            self.column_panes,
+            tk.VERTICAL,
         )
-
-        # Layers
-        self.grid_columnconfigure(
-            2,
-            weight=1,
-            minsize=205
+        self.editor_panes = _create_paned_window(
+            self.column_panes,
+            tk.VERTICAL,
         )
-
-        # Display
-        self.grid_rowconfigure(
-            0,
-            weight=4
+        self.timeline_panes = _create_paned_window(
+            self.editor_panes,
+            tk.HORIZONTAL,
         )
-
-        # Timeline / tools / layers
-        self.grid_rowconfigure(
-            1,
-            weight=2
+        self.left_assets_container = tk.Frame(self.left_panes, bg=BG)
+        self.left_tools_container = tk.Frame(self.left_panes, bg=BG)
+        self.display_container = tk.Frame(self.editor_panes, bg=BG)
+        self.left_assets_container.pack_propagate(False)
+        self.left_tools_container.pack_propagate(False)
+        self.display_container.pack_propagate(False)
+        self.column_panes.add(
+            self.left_panes,
+            minsize=205,
+            stretch="always",
+        )
+        self.column_panes.add(
+            self.editor_panes,
+            minsize=591,
+            stretch="always",
+        )
+        self.left_panes.add(
+            self.left_assets_container,
+            minsize=150,
+            stretch="always",
+        )
+        self.left_panes.add(
+            self.left_tools_container,
+            minsize=180,
+            stretch="always",
+        )
+        self.editor_panes.add(
+            self.display_container,
+            minsize=220,
+            stretch="always",
+        )
+        self.editor_panes.add(
+            self.timeline_panes,
+            minsize=210,
+            stretch="always",
         )
 
         # ==================================================
@@ -87,24 +135,24 @@ class Workspace(tk.Frame):
         # ==================================================
 
         self.display = DisplayPanel(
-            self
+            self.display_container,
+            viewport_resolution=viewport_resolution,
         )
 
-        self.display.grid(
-            row=0,
-            column=1,
-            columnspan=2,
-            sticky="nsew",
+        self.display.pack(
+            fill="both",
+            expand=True,
             padx=7,
-            pady=7
+            pady=7,
         )
 
         # ==================================================
         # TIMELINE
         # ==================================================
 
+        self.timeline_container = tk.Frame(self.timeline_panes, bg=BG)
         self.timeline = TimelinePanel(
-            self,
+            self.timeline_container,
 
             on_clip_added=
                 self._on_clip_added,
@@ -128,30 +176,41 @@ class Workspace(tk.Frame):
                 on_calibrate
         )
 
-        self.timeline.grid(
-            row=1,
-            column=1,
-            sticky="nsew",
+        self.timeline_container.pack_propagate(False)
+        self.timeline.pack(
+            fill="both",
+            expand=True,
             padx=7,
-            pady=(0, 7)
+            pady=(0, 7),
+        )
+        self.timeline_panes.add(
+            self.timeline_container,
+            minsize=380,
+            stretch="always",
         )
 
         # ==================================================
         # LAYER EFFECTS
         # ==================================================
 
+        self.layer_effects_container = tk.Frame(self.timeline_panes, bg=BG)
         self.layer_effects = LayerEffectsPanel(
-            self,
+            self.layer_effects_container,
             on_scene_separation=self._open_scene_separation,
             on_hue_saturation=self._open_hue_saturation,
         )
 
-        self.layer_effects.grid(
-            row=1,
-            column=2,
-            sticky="nsew",
+        self.layer_effects_container.pack_propagate(False)
+        self.layer_effects.pack(
+            fill="both",
+            expand=True,
             padx=7,
-            pady=(0, 7)
+            pady=(0, 7),
+        )
+        self.timeline_panes.add(
+            self.layer_effects_container,
+            minsize=205,
+            stretch="always",
         )
 
         # ==================================================
@@ -159,18 +218,20 @@ class Workspace(tk.Frame):
         # ==================================================
 
         self.assets = AssetBrowser(
-            self,
+            self.left_assets_container,
 
             on_asset_drop=
-                self._on_asset_drop
+                self._on_asset_drop,
+
+            on_asset_added=
+                self._notify_project_modified,
         )
 
-        self.assets.grid(
-            row=0,
-            column=0,
-            sticky="nsew",
+        self.assets.pack(
+            fill="both",
+            expand=True,
             padx=7,
-            pady=7
+            pady=7,
         )
 
         # ==================================================
@@ -178,17 +239,18 @@ class Workspace(tk.Frame):
         # ==================================================
 
         self.tools = ToolPanel(
-            self,
+            self.left_tools_container,
             on_tool_selected=self._on_tool_selected
         )
 
-        self.tools.grid(
-            row=1,
-            column=0,
-            sticky="nsew",
+        self.tools.pack(
+            fill="both",
+            expand=True,
             padx=7,
-            pady=(0, 7)
+            pady=(0, 7),
         )
+
+        self.bind("<Configure>", self._schedule_initial_sashes, add="+")
 
         # ==================================================
         # INITIAL SYNCHRONIZATION
@@ -204,6 +266,41 @@ class Workspace(tk.Frame):
         self.display.set_viewport_time(
             self.timeline.current_time
         )
+
+    def _schedule_initial_sashes(self, event):
+        if event.widget is self and not self._initial_sashes_set:
+            if self._initial_sash_job is not None:
+                self.after_cancel(self._initial_sash_job)
+            self._initial_sash_job = self.after(
+                50,
+                self._set_initial_sash_positions,
+            )
+
+    def _set_initial_sash_positions(self):
+        self._initial_sash_job = None
+        self._initial_sashes_set = True
+        workspace_width = self.column_panes.winfo_width()
+        workspace_height = self.column_panes.winfo_height()
+        if workspace_width <= 1 or workspace_height <= 1:
+            return
+
+        available_width = workspace_width - 6
+        extra_width = max(0, available_width - 796)
+        left_width = 205 + extra_width / 7
+        self.column_panes.sash_place(0, int(left_width), 0)
+        self.update_idletasks()
+
+        bottom_width = max(0, self.timeline_panes.winfo_width() - 6)
+        timeline_extra = max(0, bottom_width - 585)
+        self.timeline_panes.sash_place(
+            0,
+            int(380 + timeline_extra * 5 / 6),
+            0,
+        )
+
+        vertical_position = int((workspace_height - 6) * 4 / 6)
+        self.left_panes.sash_place(0, 0, vertical_position)
+        self.editor_panes.sash_place(0, 0, vertical_position)
 
     def _on_tool_selected(self, tool_name):
         self.timeline.set_tool(tool_name)
@@ -232,6 +329,103 @@ class Workspace(tk.Frame):
             x_root,
             y_root
         )
+
+    def _notify_project_modified(self):
+        if self.on_project_modified is not None:
+            self.on_project_modified()
+
+    def get_project_state(self):
+        timeline = self.timeline
+        return {
+            "assets": list(self.assets.assets),
+            "layers": [
+                {
+                    "name": layer.name,
+                    "visible": layer.visible,
+                    "x": layer.x,
+                    "y": layer.y,
+                    "scale": layer.scale,
+                    "opacity": layer.opacity,
+                    "hue_shift": layer.hue_shift,
+                    "saturation": layer.saturation,
+                    "value": layer.value,
+                    "keyframes": {
+                        name: track.to_dict()
+                        for name, track in layer.keyframe_tracks.items()
+                    },
+                    "clips": [
+                        {
+                            "file_path": clip.file_path,
+                            "start_time": clip.start_time,
+                            "duration": clip.duration,
+                            "source_start_time": clip.source_start_time,
+                        }
+                        for clip in layer.clips
+                    ],
+                }
+                for layer in timeline.layers
+            ],
+            "timeline": {
+                "duration": timeline.timeline_duration,
+                "current_time": timeline.current_time,
+                "pixels_per_second": timeline.pixels_per_second,
+                "viewport_resolution": list(
+                    self.display.viewport_resolution
+                ),
+            },
+        }
+
+    def load_project_state(self, state):
+        layers = []
+        for layer_data in state["layers"]:
+            layer = Layer(layer_data["name"])
+            layer.visible = layer_data["visible"]
+            layer.x = layer_data["x"]
+            layer.y = layer_data["y"]
+            layer.scale = layer_data["scale"]
+            layer.opacity = layer_data["opacity"]
+            layer.hue_shift = layer_data.get("hue_shift", 0.0)
+            layer.saturation = layer_data.get("saturation", 1.0)
+            layer.value = layer_data.get("value", 1.0)
+            layer.keyframe_tracks = {
+                name: KeyframeTrack.from_dict(track_data)
+                for name, track_data in layer_data.get("keyframes", {}).items()
+            }
+            for clip_data in layer_data["clips"]:
+                layer.add_clip(
+                    MediaClip(
+                        clip_data["file_path"],
+                        start_time=clip_data["start_time"],
+                        duration=clip_data["duration"],
+                        source_start_time=clip_data["source_start_time"],
+                    )
+                )
+            layers.append(layer)
+
+        self.assets.replace_assets(state["assets"])
+
+        timeline = self.timeline
+        timeline.layers = layers
+        timeline.selected_layer = layers[0] if layers else None
+        timeline.selected_clip = None
+        timeline.selected_clip_layer = None
+        timeline.timeline_duration = state["timeline"]["duration"]
+        timeline.pixels_per_second = state["timeline"]["pixels_per_second"]
+        timeline._undo_stack.clear()
+        timeline._redo_stack.clear()
+        timeline._history_state = timeline._capture_timeline_state()
+        timeline._update_history_buttons()
+
+        self.display.viewport_resolution = tuple(
+            state["timeline"]["viewport_resolution"]
+        )
+        self.display.viewport_resolution_label.configure(
+            text="{} x {}".format(*self.display.viewport_resolution)
+        )
+        timeline.set_layers(layers)
+        timeline.set_current_time(state["timeline"]["current_time"])
+        self.layer_effects.set_layer(timeline.selected_layer)
+        self._on_timeline_changed()
 
     # ======================================================
     # CLIP ADDED
@@ -274,23 +468,424 @@ class Workspace(tk.Frame):
         self.display.set_viewport_time(
             current_time
         )
+        self._notify_project_modified()
 
     def _on_layer_selected(self, layer):
         self.layer_effects.set_layer(layer)
 
     def _open_hue_saturation(self):
-        if self.timeline.selected_clip is None:
+        layer = self.timeline.selected_layer
+        if layer is None:
+            if self.on_status is not None:
+                self.on_status("Select a layer to edit its color.")
             return
 
         window = tk.Toplevel(self)
-        window.title("Hue/Saturation")
-        window.geometry("400x300")
-        window.minsize(300, 200)
+        window.title("Hue / Saturation / Value")
+        window.geometry("480x500")
+        window.minsize(400, 450)
         window.transient(self.winfo_toplevel())
         window.protocol(
             "WM_DELETE_WINDOW",
             window.destroy,
         )
+        window.configure(bg=BG)
+
+        container = tk.Frame(
+            window,
+            bg=PANEL,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            padx=18,
+            pady=16,
+        )
+        container.pack(fill="both", expand=True, padx=12, pady=12)
+
+        tk.Label(
+            container,
+            text="COLOR ADJUSTMENT",
+            bg=PANEL,
+            fg=ACCENT,
+            font=(FONT, 8, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            container,
+            text=layer.name,
+            bg=PANEL,
+            fg=TEXT,
+            font=(FONT, 12, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(3, 12))
+
+        controls = {}
+        control_settings = {
+            "hue_shift": (
+                "Hue",
+                -180,
+                180,
+                1,
+                1,
+                lambda number: "{:+.0f}°".format(number),
+            ),
+            "saturation": (
+                "Saturation",
+                0,
+                200,
+                1,
+                100,
+                lambda number: "{:.0f}%".format(number * 100),
+            ),
+            "value": (
+                "Value",
+                0,
+                200,
+                1,
+                100,
+                lambda number: "{:.0f}%".format(number * 100),
+            ),
+        }
+        syncing_controls = [False]
+        hsv_properties = tuple(control_settings)
+
+        def property_value(attribute, time):
+            return layer.evaluate_property(
+                attribute,
+                time,
+                getattr(layer, attribute),
+            )
+
+        def keyframe_times():
+            return sorted(
+                {
+                    keyframe["time"]
+                    for attribute in hsv_properties
+                    for track in (layer.keyframe_tracks.get(attribute),)
+                    if track is not None
+                    for keyframe in track.keyframes
+                }
+            )
+
+        def current_keyframe_count(time):
+            return sum(
+                1
+                for attribute in hsv_properties
+                if (
+                    layer.keyframe_tracks.get(attribute) is not None
+                    and layer.keyframe_tracks[attribute].has_keyframe(time)
+                )
+            )
+
+        def set_property_keyframe(attribute, time, value):
+            track = layer.keyframe_tracks.get(attribute)
+            existing = (
+                track.get_keyframe(time)
+                if track is not None
+                else None
+            )
+            interpolation = (
+                existing["interpolation"]
+                if existing is not None
+                else "linear"
+            )
+            layer.set_keyframe(
+                attribute,
+                time,
+                value,
+                interpolation,
+            )
+
+        def add_control(
+            label,
+            attribute,
+            minimum,
+            maximum,
+            resolution,
+            display_scale,
+            formatter,
+        ):
+            row = tk.Frame(container, bg=PANEL)
+            row.pack(fill="x", pady=5)
+
+            title_row = tk.Frame(row, bg=PANEL)
+            title_row.pack(fill="x")
+            tk.Label(
+                title_row,
+                text=label,
+                bg=PANEL,
+                fg=TEXT_DIM,
+                font=(FONT, 9, "bold"),
+            ).pack(side="left")
+            value_label = tk.Label(
+                title_row,
+                text=formatter(getattr(layer, attribute)),
+                bg=PANEL,
+                fg=TEXT,
+                font=(FONT, 9),
+            )
+            value_label.pack(side="right")
+
+            initial_value = getattr(layer, attribute) * display_scale
+            variable = tk.DoubleVar(master=window, value=initial_value)
+
+            def update(raw_value):
+                if syncing_controls[0]:
+                    return
+
+                number = float(raw_value)
+                value = number / display_scale
+                track = layer.keyframe_tracks.get(attribute)
+                if track is not None and track.keyframes:
+                    current_time = self.timeline.current_time
+                    set_property_keyframe(attribute, current_time, value)
+                else:
+                    setattr(layer, attribute, value)
+                value_label.configure(text=formatter(value))
+                self.display.set_viewport_time(self.timeline.current_time)
+                self._notify_project_modified()
+                update_keyframe_status()
+
+            scale = tk.Scale(
+                row,
+                variable=variable,
+                from_=minimum,
+                to=maximum,
+                resolution=resolution,
+                orient=tk.HORIZONTAL,
+                showvalue=False,
+                command=update,
+                bg=PANEL,
+                fg=TEXT_DIM,
+                troughcolor=PANEL_LIGHT,
+                activebackground=ACCENT,
+                highlightthickness=0,
+                bd=0,
+            )
+            scale.pack(fill="x")
+
+            def finish_control_edit(event):
+                if event.widget == scale:
+                    self.timeline._notify_timeline_changed()
+
+            scale.bind(
+                "<ButtonRelease-1>",
+                finish_control_edit,
+            )
+            scale.bind(
+                "<KeyRelease>",
+                finish_control_edit,
+            )
+            controls[attribute] = {
+                "variable": variable,
+                "label": value_label,
+                "scale": display_scale,
+                "formatter": formatter,
+            }
+
+        for attribute, settings in control_settings.items():
+            label, minimum, maximum, resolution, scale, formatter = settings
+            add_control(
+                label,
+                attribute,
+                minimum,
+                maximum,
+                resolution,
+                scale,
+                formatter,
+            )
+
+        tk.Label(
+            container,
+            text=(
+                "Set a keyframe at the playhead. Once a property has a track, "
+                "changing it at another time adds or updates a keyframe."
+            ),
+            bg=PANEL,
+            fg=TEXT_DIM,
+            font=(FONT, 8),
+            justify="left",
+            wraplength=400,
+        ).pack(fill="x", pady=(6, 8))
+
+        keyframe_status = tk.Label(
+            container,
+            text="",
+            bg=PANEL_LIGHT,
+            fg=TEXT,
+            font=(FONT, 9),
+            anchor="w",
+            padx=9,
+            pady=6,
+        )
+        keyframe_status.pack(fill="x", pady=(0, 8))
+
+        navigation_row = tk.Frame(container, bg=PANEL)
+        navigation_row.pack(fill="x", pady=(0, 8))
+        previous_button = flat_button(
+            navigation_row,
+            "Previous Keyframe",
+            lambda: move_to_keyframe(previous=True),
+        )
+        previous_button.pack(side="left")
+        next_button = flat_button(
+            navigation_row,
+            "Next Keyframe",
+            lambda: move_to_keyframe(previous=False),
+        )
+        next_button.pack(side="right")
+
+        button_row = tk.Frame(container, bg=PANEL)
+        button_row.pack(fill="x", pady=(4, 0))
+
+        last_playhead_time = [self.timeline.current_time]
+
+        def sync_controls():
+            current_time = self.timeline.current_time
+            syncing_controls[0] = True
+            try:
+                for attribute, control in controls.items():
+                    value = property_value(attribute, current_time)
+                    control["variable"].set(value * control["scale"])
+                    control["label"].configure(
+                        text=control["formatter"](value)
+                    )
+            finally:
+                syncing_controls[0] = False
+            last_playhead_time[0] = current_time
+            update_keyframe_status()
+
+        def update_keyframe_status():
+            current_time = self.timeline.current_time
+            times = keyframe_times()
+            current_count = current_keyframe_count(current_time)
+            time_label = self.timeline._format_time(
+                current_time,
+                hundredths=True,
+            )
+            keyframe_status.configure(
+                text="Playhead {}  |  {} keyframe time(s)  |  {} key(s) here".format(
+                    time_label,
+                    len(times),
+                    current_count,
+                )
+            )
+            previous_button.configure(
+                state=(
+                    tk.NORMAL
+                    if any(time < current_time for time in times)
+                    else tk.DISABLED
+                )
+            )
+            next_button.configure(
+                state=(
+                    tk.NORMAL
+                    if any(time > current_time for time in times)
+                    else tk.DISABLED
+                )
+            )
+            remove_button.configure(
+                state=tk.NORMAL if current_count else tk.DISABLED
+            )
+
+        def set_hsv_keyframes():
+            current_time = self.timeline.current_time
+            if current_time != last_playhead_time[0]:
+                sync_controls()
+            for attribute, control in controls.items():
+                value = control["variable"].get() / control["scale"]
+                set_property_keyframe(attribute, current_time, value)
+            self.display.set_viewport_time(current_time)
+            self.timeline._notify_timeline_changed()
+            update_keyframe_status()
+
+        def remove_hsv_keyframes():
+            current_time = self.timeline.current_time
+            removed = False
+            for attribute in hsv_properties:
+                removed = (
+                    layer.remove_keyframe(attribute, current_time)
+                    or removed
+                )
+            if removed:
+                self.display.set_viewport_time(current_time)
+                sync_controls()
+                self.timeline._notify_timeline_changed()
+
+        def move_to_keyframe(previous):
+            current_time = self.timeline.current_time
+            times = keyframe_times()
+            candidates = (
+                [time for time in times if time < current_time]
+                if previous
+                else [time for time in times if time > current_time]
+            )
+            if candidates:
+                target_time = max(candidates) if previous else min(candidates)
+                self.timeline.set_current_time(target_time)
+                sync_controls()
+
+        def reset_controls():
+            current_time = self.timeline.current_time
+            for attribute in controls:
+                track = layer.keyframe_tracks.get(attribute)
+                if track is not None and track.keyframes:
+                    set_property_keyframe(
+                        attribute,
+                        current_time,
+                        0.0 if attribute == "hue_shift" else 1.0,
+                    )
+                else:
+                    setattr(
+                        layer,
+                        attribute,
+                        0.0 if attribute == "hue_shift" else 1.0,
+                    )
+            sync_controls()
+            self.display.set_viewport_time(current_time)
+            self.timeline._notify_timeline_changed()
+
+        flat_button(
+            button_row,
+            "Reset at Playhead",
+            reset_controls,
+        ).pack(side="left")
+        remove_button = flat_button(
+            button_row,
+            "Remove Keyframe",
+            remove_hsv_keyframes,
+        )
+        remove_button.pack(side="left", padx=6)
+        flat_button(
+            button_row,
+            "Set / Update Keyframe",
+            set_hsv_keyframes,
+            accent=True,
+        ).pack(side="right")
+
+        sync_controls()
+
+        def follow_playhead():
+            try:
+                if not window.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            if layer not in self.timeline.layers:
+                window.destroy()
+                return
+            current_time = self.timeline.current_time
+            if current_time != last_playhead_time[0]:
+                last_playhead_time[0] = current_time
+                sync_controls()
+            window.after(100, follow_playhead)
+
+        window.after(100, follow_playhead)
+        flat_button(
+            button_row,
+            "Done",
+            window.destroy,
+            accent=True,
+        ).pack(side="right")
 
     def _open_scene_separation(self):
         selected_clip = self.timeline.selected_clip
@@ -362,3 +957,4 @@ class Workspace(tk.Frame):
         self.layer_effects.set_layer(
             self.timeline.selected_layer
         )
+        self._notify_project_modified()
