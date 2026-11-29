@@ -190,6 +190,37 @@ class TransformHandler:
             <= self.HANDLE_HIT_RADIUS
         )
 
+    def contains_drag_target(self, x, y):
+        tool = self.get_tool()
+        if tool not in self.ACTIVE_TOOLS:
+            return False
+
+        particle_clip = self.get_selected_particle_clip()
+        particle_geometry = self._particle_geometry_for(particle_clip)
+        if particle_geometry is not None and self._particle_ray_hit(
+            particle_geometry,
+            x,
+            y,
+        ):
+            return True
+
+        if tool == "Move":
+            return (
+                particle_geometry is not None
+                and self._inside_bounds(particle_geometry[1], x, y)
+            ) or self._layer_at(x, y) is not None
+
+        if tool != "Resize":
+            return False
+        if self._particle_handle_at(particle_clip, x, y):
+            return True
+
+        selected_layer = self.get_selected_layer()
+        if self._handle_at(selected_layer, x, y):
+            return True
+        layer = self._layer_at(x, y)
+        return layer is not None and self._handle_at(layer, x, y)
+
     def _on_pointer_press(self, event):
         tool = self.get_tool()
         if tool not in self.ACTIVE_TOOLS:

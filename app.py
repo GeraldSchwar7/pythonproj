@@ -1594,6 +1594,10 @@ class CameraViewerApp:
                     self.hand_mouse.current_x,
                     self.hand_mouse.current_y
                 )
+                or self.workspace.display.contains_hand_drag_target_at_screen(
+                    self.hand_mouse.current_x,
+                    self.hand_mouse.current_y
+                )
             )
             if self.pinch_drag_allowed:
                 self.hand_mouse.mouse_down()

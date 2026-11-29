@@ -343,6 +343,20 @@ class DisplayPanel(tk.Frame):
     def set_transform_handler(self, handler):
         self.transform_handler = handler
 
+    def contains_hand_drag_target_at_screen(self, screen_x, screen_y):
+        if self.transform_handler is None:
+            return False
+
+        canvas = self.viewport_canvas
+        local_x = float(screen_x) - canvas.winfo_rootx()
+        local_y = float(screen_y) - canvas.winfo_rooty()
+        if not (
+            0 <= local_x < canvas.winfo_width()
+            and 0 <= local_y < canvas.winfo_height()
+        ):
+            return False
+        return self.transform_handler.contains_drag_target(local_x, local_y)
+
     def set_selected_particle_clip(self, clip, render=True):
         self.selected_particle_clip = clip
         if render:

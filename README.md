@@ -79,7 +79,8 @@ not available.
 Use **Select** to choose a visible layer in the viewport, **Move** to drag it,
 and **Resize** to drag a corner handle for uniform scaling. If a transform
 property already has keyframes, the edit updates that property at the playhead;
-completed drags are recorded in timeline undo history.
+completed drags are recorded in timeline undo history. With hand control
+enabled, pinch and drag over a viewport transform target to move or resize it.
 
 ## Particle emitters
 

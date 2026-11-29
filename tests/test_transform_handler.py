@@ -97,6 +97,23 @@ class TransformHandlerTests(unittest.TestCase):
         changed.assert_called_once_with()
         finished.assert_called_once_with()
 
+    def test_drag_target_hit_testing_matches_move_and_resize_controls(self):
+        layer = Layer("Video")
+        move_handler, _selected, _changed, _finished = self.make_handler(
+            ["Move"],
+            [(layer, (90, 90, 110, 110))],
+        )
+        resize_handler, _selected, _changed, _finished = self.make_handler(
+            ["Resize"],
+            [(layer, (90, 90, 110, 110))],
+            selected=layer,
+        )
+
+        self.assertTrue(move_handler.contains_drag_target(100, 100))
+        self.assertFalse(move_handler.contains_drag_target(150, 150))
+        self.assertTrue(resize_handler.contains_drag_target(110, 110))
+        self.assertFalse(resize_handler.contains_drag_target(100, 100))
+
     def test_resize_drag_scales_selected_layer_uniformly(self):
         layer = Layer("Still")
         handler, selected, changed, finished = self.make_handler(

@@ -155,6 +155,7 @@ class AppGestureRoutingTests(unittest.TestCase):
         app.workspace = Mock()
         app.workspace.assets.contains_asset_at_screen.return_value = False
         app.workspace.timeline.contains_hand_drag_target_at_screen.return_value = False
+        app.workspace.display.contains_hand_drag_target_at_screen.return_value = False
         app.pinch_drag_allowed = False
         app.hand_control_paused = False
         app.gesture_controller = GestureController()
@@ -380,6 +381,47 @@ class AppGestureRoutingTests(unittest.TestCase):
         app.hand_mouse.mouse_up.assert_called_once()
         app.hand_mouse.click.assert_not_called()
         self.assertFalse(app.pinch_drag_allowed)
+
+    def test_pinch_drag_is_started_from_a_viewport_transform_target(self):
+        app, frame = self.make_app((
+            {
+                "pinching": True,
+                "pressed": True,
+                "clicked": False,
+                "tap": False,
+                "released": False,
+                "dragging": False,
+                "drag_offset": (0, 0),
+                "cancelled": False
+            },
+            {
+                "pinching": True,
+                "pressed": False,
+                "clicked": False,
+                "tap": False,
+                "released": False,
+                "dragging": True,
+                "drag_offset": (24, 12),
+                "cancelled": False
+            }
+        ))
+        app.workspace.display.contains_hand_drag_target_at_screen.return_value = True
+        app.hand_mouse.mouse_down.side_effect = lambda: setattr(
+            app.hand_mouse,
+            "is_mouse_down",
+            True
+        )
+
+        app._process_hand_controls(frame, {})
+        app._process_hand_controls(frame, {})
+
+        app.workspace.display.contains_hand_drag_target_at_screen.assert_called_once_with(
+            200,
+            150
+        )
+        app.hand_mouse.mouse_down.assert_called_once()
+        app.hand_mouse.move_drag.assert_called_once_with(24, 12, 640, 480)
+        app.hand_mouse.click.assert_not_called()
 
     def test_pinch_drag_is_blocked_outside_all_drag_targets(self):
         app, frame = self.make_app((
@@ -907,6 +949,24 @@ class ViewportResolutionTests(unittest.TestCase):
         self.assertEqual(selected_geometry[2], (100.0, 100.0))
         self.assertAlmostEqual(selected_geometry[3][0], 100.0)
         self.assertAlmostEqual(selected_geometry[3][1], -20.0)
+
+    def test_screen_drag_target_hit_testing_converts_to_viewport_coordinates(self):
+        display = DisplayPanel.__new__(DisplayPanel)
+        display.viewport_canvas = Mock()
+        display.viewport_canvas.winfo_rootx.return_value = 100
+        display.viewport_canvas.winfo_rooty.return_value = 200
+        display.viewport_canvas.winfo_width.return_value = 300
+        display.viewport_canvas.winfo_height.return_value = 200
+        display.transform_handler = Mock()
+        display.transform_handler.contains_drag_target.return_value = True
+
+        self.assertTrue(display.contains_hand_drag_target_at_screen(150, 260))
+        display.transform_handler.contains_drag_target.assert_called_once_with(
+            50.0,
+            60.0,
+        )
+        self.assertFalse(display.contains_hand_drag_target_at_screen(99, 260))
+        display.transform_handler.contains_drag_target.assert_called_once()
 
     def test_particle_preview_applies_parent_layer_hsv_and_opacity(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
