@@ -1,10 +1,15 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from keyframes import KeyframeTrack
 from layer import Layer
 from display_panel import DisplayPanel
 from timeline_panel import TimelinePanel
+from timeline_panel import (
+    LAYER_KEYFRAME_COLORS,
+    PARTICLE_KEYFRAME_COLORS,
+)
 
 
 class KeyframeTrackTests(unittest.TestCase):
@@ -114,6 +119,125 @@ class KeyframeTrackTests(unittest.TestCase):
             track.set_keyframe(-1, 0)
         with self.assertRaises(ValueError):
             track.set_keyframe(0, 0, interpolation="cubic")
+
+
+class TimelineKeyframeMarkerTests(unittest.TestCase):
+    class Canvas:
+        def __init__(self):
+            self.polygons = []
+
+        def create_polygon(self, *coordinates, **options):
+            self.polygons.append((coordinates, options))
+
+    def test_layer_effect_markers_use_distinct_colors_and_clip_times(self):
+        layer = Layer("Animated")
+        layer.set_keyframe("hue_shift", 1, 30)
+        layer.set_keyframe("saturation", 2, 1.5)
+        layer.set_keyframe("opacity", 3, 0.5)
+        clip = SimpleNamespace(
+            media_type="video",
+            start_time=0,
+            end_time=2.5,
+        )
+        panel = TimelinePanel.__new__(TimelinePanel)
+        panel.canvas = self.Canvas()
+        panel.pixels_per_second = 10
+
+        TimelinePanel._draw_clip_keyframes(
+            panel,
+            layer,
+            clip,
+            0,
+            25,
+            0,
+        )
+
+        colors = [options["fill"] for _, options in panel.canvas.polygons]
+        self.assertEqual(
+            colors,
+            [
+                LAYER_KEYFRAME_COLORS["hue_shift"],
+                LAYER_KEYFRAME_COLORS["saturation"],
+            ],
+        )
+
+    def test_particle_markers_use_emitter_property_colors(self):
+        layer = Layer("Particles")
+        layer.set_keyframe("hue_shift", 3, 60)
+        clip = SimpleNamespace(
+            media_type="particles",
+            start_time=1,
+            end_time=5,
+            keyframe_tracks={},
+        )
+        clip.keyframe_tracks["speed"] = KeyframeTrack()
+        clip.keyframe_tracks["speed"].set_keyframe(2, 300)
+        clip.keyframe_tracks["angle"] = KeyframeTrack()
+        clip.keyframe_tracks["angle"].set_keyframe(4, 45)
+        panel = TimelinePanel.__new__(TimelinePanel)
+        panel.canvas = self.Canvas()
+        panel.pixels_per_second = 10
+
+        TimelinePanel._draw_clip_keyframes(
+            panel,
+            layer,
+            clip,
+            10,
+            50,
+            0,
+        )
+
+        colors = [options["fill"] for _, options in panel.canvas.polygons]
+        self.assertEqual(
+            colors,
+            [
+                LAYER_KEYFRAME_COLORS["hue_shift"],
+                PARTICLE_KEYFRAME_COLORS["speed"],
+                PARTICLE_KEYFRAME_COLORS["angle"],
+            ],
+        )
+
+
+class TimelineDoubleClickTests(unittest.TestCase):
+    def make_panel(self, clip):
+        layer = Layer("Effects")
+        panel = TimelinePanel.__new__(TimelinePanel)
+        panel.canvas = SimpleNamespace(
+            canvasx=lambda value: value,
+            canvasy=lambda value: value,
+        )
+        panel._find_clip_at_position = lambda _x, _y: (layer, clip)
+        panel._select_clip = Mock()
+        panel.on_layer_effects_edit = Mock()
+        panel.on_particle_clip_edit = Mock()
+        panel._rename_layer_from_canvas = Mock()
+        return panel, layer
+
+    def test_media_double_click_opens_layer_effect_list(self):
+        clip = SimpleNamespace(media_type="video")
+        panel, layer = self.make_panel(clip)
+
+        result = TimelinePanel._handle_double_click(
+            panel,
+            SimpleNamespace(x=10, y=20),
+        )
+
+        panel.on_layer_effects_edit.assert_called_once_with(clip, layer)
+        panel.on_particle_clip_edit.assert_not_called()
+        self.assertEqual(result, "break")
+
+    def test_particle_double_click_keeps_direct_editor(self):
+        clip = SimpleNamespace(media_type="particles")
+        panel, layer = self.make_panel(clip)
+
+        result = TimelinePanel._handle_double_click(
+            panel,
+            SimpleNamespace(x=10, y=20),
+        )
+
+        panel.on_particle_clip_edit.assert_called_once_with(clip, layer)
+        panel.on_layer_effects_edit.assert_not_called()
+        self.assertEqual(result, "break")
 
 
 if __name__ == "__main__":

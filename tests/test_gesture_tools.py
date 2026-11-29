@@ -11,6 +11,10 @@ from PIL import Image
 from app import CameraViewerApp
 from asset_browser import AssetBrowser
 from display_panel import DisplayPanel
+from effect_hand_controller import (
+    EffectHandController,
+    HandLandmarkSmoother,
+)
 from gesture_controller import GestureController
 from hand_tracker import HandMouseController, HandTracker
 from layer import Layer
@@ -159,6 +163,8 @@ class AppGestureRoutingTests(unittest.TestCase):
         app.pinch_drag_allowed = False
         app.hand_control_paused = False
         app.gesture_controller = GestureController()
+        app.effect_hand_controller = EffectHandController()
+        app.right_hand_smoother = HandLandmarkSmoother()
         app.gesture_controller.detect_tool_gesture = Mock(
             return_value=None
         )
@@ -505,6 +511,8 @@ class AppGestureRoutingTests(unittest.TestCase):
     def test_pause_and_resume_reset_hand_control_state(self):
         app, _ = self.make_app(())
         app.workspace.timeline.set_hand_control_paused = Mock()
+        app.effect_hand_controller.reset = Mock()
+        app.right_hand_smoother.reset = Mock()
         app.gesture_controller.pending_tool = "Copy"
         app.gesture_controller.tool_start_time = 1.0
         app.gesture_controller.active_tool = "Copy"
@@ -515,6 +523,11 @@ class AppGestureRoutingTests(unittest.TestCase):
         app.hand_tracker.cancel_pinch.assert_called_once()
         app.workspace.timeline.set_hand_control_paused.assert_called_once_with(
             True
+        )
+        app.effect_hand_controller.reset.assert_called_once()
+        app.right_hand_smoother.reset.assert_called_once()
+        app.workspace.update_effect_hand_controls.assert_called_once_with(
+            None
         )
         self.assertIsNone(app.gesture_controller.pending_tool)
         self.assertIsNone(app.gesture_controller.tool_start_time)
@@ -893,6 +906,75 @@ class PinchTests(unittest.TestCase):
         self.assertTrue(suppressed["pinching"])
         self.assertFalse(suppressed["pressed"])
         self.assertFalse(tracker.is_pinching)
+
+
+class HandednessTests(unittest.TestCase):
+    @staticmethod
+    def _hand(x, y):
+        return [
+            SimpleNamespace(x=x, y=y)
+            for _ in range(21)
+        ]
+
+    def test_left_cursor_landmarks_are_selected_by_handedness(self):
+        tracker = HandTracker.__new__(HandTracker)
+        tracker.results = SimpleNamespace(
+            hand_landmarks=[
+                self._hand(0.1, 0.2),
+                self._hand(0.7, 0.8),
+            ],
+            handedness=[
+                [SimpleNamespace(category_name="Right")],
+                [SimpleNamespace(category_name="Left")],
+            ],
+        )
+        frame = SimpleNamespace(shape=(100, 100, 3))
+
+        self.assertEqual(tracker.get_index_finger(frame), (70, 80))
+        self.assertEqual(
+            tracker.get_index_finger(frame, "Right"),
+            (10, 20),
+        )
+        self.assertEqual(
+            tracker.get_landmarks(frame, "Left")[8],
+            (70, 80),
+        )
+
+    def test_missing_left_hand_does_not_fall_back_to_right_hand(self):
+        tracker = HandTracker.__new__(HandTracker)
+        tracker.swap_handedness = False
+        tracker.results = SimpleNamespace(
+            hand_landmarks=[self._hand(0.2, 0.3)],
+            handedness=[[SimpleNamespace(category_name="Right")]],
+        )
+        frame = SimpleNamespace(shape=(100, 100, 3))
+
+        self.assertIsNone(tracker.get_index_finger(frame))
+        self.assertEqual(
+            tracker.get_index_finger(frame, "Right"),
+            (20, 30),
+        )
+
+    def test_mirrored_camera_mapping_swaps_detector_handedness(self):
+        tracker = HandTracker.__new__(HandTracker)
+        tracker.swap_handedness = True
+        tracker.results = SimpleNamespace(
+            hand_landmarks=[
+                self._hand(0.1, 0.2),
+                self._hand(0.7, 0.8),
+            ],
+            handedness=[
+                [SimpleNamespace(category_name="Right")],
+                [SimpleNamespace(category_name="Left")],
+            ],
+        )
+        frame = SimpleNamespace(shape=(100, 100, 3))
+
+        self.assertEqual(tracker.get_index_finger(frame), (10, 20))
+        self.assertEqual(
+            tracker.get_index_finger(frame, "Right"),
+            (70, 80),
+        )
 
 
 class ViewportResolutionTests(unittest.TestCase):

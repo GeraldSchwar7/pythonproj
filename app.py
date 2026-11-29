@@ -29,6 +29,10 @@ from hand_tracker import HandTracker, HandMouseController
 from workspace import Workspace
 from editor_controller import EditorController
 from gesture_controller import GestureController
+from effect_hand_controller import (
+    EffectHandController,
+    HandLandmarkSmoother,
+)
 from project_file import load_project_file, save_project_file
 from scene_separation import get_scene_separation_cache_root
 from exporter import (
@@ -93,9 +97,12 @@ class CameraViewerApp:
 
         self.camera_manager = CameraManager()
 
-        self.hand_tracker = HandTracker()
+        self.hand_tracker = HandTracker(swap_handedness=True)
 
         self.gesture_controller = GestureController()
+
+        self.effect_hand_controller = EffectHandController()
+        self.right_hand_smoother = HandLandmarkSmoother(alpha=0.35)
 
         self.hand_mouse = HandMouseController(smoothing=0.45)
 
@@ -275,6 +282,9 @@ class CameraViewerApp:
             self.hand_mouse.disable()
             self.hand_tracker.cancel_pinch()
             self.gesture_controller.reset_tool_gesture()
+            self.effect_hand_controller.reset()
+            self.right_hand_smoother.reset()
+            self.workspace.update_effect_hand_controls(None)
             self.pinch_drag_allowed = False
         else:
             self.hand_mouse.enable()
@@ -1483,6 +1493,54 @@ class CameraViewerApp:
             # ========================================
 
             self._process_hand_controls(frame, landmarks)
+
+            right_hand_landmarks = self.hand_tracker.get_landmarks(
+                frame,
+                "Right",
+            )
+            smoothed_right_hand_landmarks = self.right_hand_smoother.update(
+                right_hand_landmarks
+            )
+            effect_hand_state = (
+                None
+                if self.hand_control_paused
+                else self.effect_hand_controller.update(
+                    smoothed_right_hand_landmarks
+                )
+            )
+            self.workspace.update_effect_hand_controls(effect_hand_state)
+
+            if smoothed_right_hand_landmarks is not None:
+                fingertip_indices = {4, 8, 12, 16, 20}
+                for landmark_index, point in (
+                    smoothed_right_hand_landmarks.items()
+                ):
+                    color = (
+                        (0, 165, 255)
+                        if landmark_index in fingertip_indices
+                        else (255, 0, 255)
+                    )
+                    radius = 5 if landmark_index in fingertip_indices else 3
+                    cv2.circle(
+                        frame,
+                        (round(point[0]), round(point[1])),
+                        radius,
+                        color,
+                        -1,
+                    )
+
+                wrist = smoothed_right_hand_landmarks.get(0)
+                if wrist is not None:
+                    cv2.putText(
+                        frame,
+                        "R",
+                        (round(wrist[0]) + 7, round(wrist[1]) - 7),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5,
+                        (255, 0, 255),
+                        2,
+                        cv2.LINE_AA,
+                    )
 
             # frame = self.hand_tracker.draw(frame)
 
