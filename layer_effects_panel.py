@@ -20,6 +20,7 @@ class LayerEffectsPanel(tk.Frame):
         parent,
         on_scene_separation=None,
         on_hue_saturation=None,
+        on_particles=None,
     ):
         super().__init__(
             parent,
@@ -30,6 +31,7 @@ class LayerEffectsPanel(tk.Frame):
 
         self.on_scene_separation = on_scene_separation
         self.on_hue_saturation = on_hue_saturation
+        self.on_particles = on_particles
 
         header = tk.Frame(self, bg=PANEL)
         header.pack(fill="x", padx=13, pady=(12, 9))
@@ -98,6 +100,16 @@ class LayerEffectsPanel(tk.Frame):
             pady=(0, 7)
         )
 
+        flat_button(
+            self,
+            "Particles",
+            self._open_particles
+        ).pack(
+            fill="x",
+            padx=13,
+            pady=(0, 7)
+        )
+
         self.effects_container = tk.Frame(
             self,
             bg=PANEL
@@ -132,6 +144,10 @@ class LayerEffectsPanel(tk.Frame):
     def _open_hue_saturation(self):
         if self.on_hue_saturation is not None:
             self.on_hue_saturation()
+
+    def _open_particles(self):
+        if self.on_particles is not None:
+            self.on_particles()
 
     def set_layer(self, layer):
         self.selected_layer = layer

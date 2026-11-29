@@ -82,6 +82,9 @@ class Layer:
             self.clips
         ):
 
+            if getattr(clip, "media_type", None) == "particles":
+                continue
+
             if clip.contains_time(
                 project_time
             ):
@@ -89,6 +92,16 @@ class Layer:
                 return clip
 
         return None
+
+    def get_particle_clips_at_time(self, project_time):
+        return [
+            clip
+            for clip in self.clips
+            if (
+                getattr(clip, "media_type", None) == "particles"
+                and clip.contains_time(project_time)
+            )
+        ]
 
     def set_keyframe(
         self,

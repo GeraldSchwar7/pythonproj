@@ -31,6 +31,7 @@ TRACK_A = "#111419"
 TRACK_B = "#15191f"
 VIDEO_CLIP = "#315f86"
 IMAGE_CLIP = "#526b3e"
+PARTICLE_CLIP = "#9a526e"
 
 # Typography
 FONT = "Segoe UI"

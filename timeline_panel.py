@@ -3,8 +3,9 @@ import time
 import tkinter as tk
 from settings import (PANEL, PANEL_LIGHT, PANEL_DEEP, CANVAS_BG, BORDER, TEXT, TEXT_DIM,
                       TEXT_MUTED, ACCENT, ACCENT_SOFT, PLAYHEAD, TRACK_A, TRACK_B, VIDEO_CLIP,
-                      IMAGE_CLIP, FONT, flat_button)
+                      IMAGE_CLIP, PARTICLE_CLIP, FONT, flat_button)
 from media_clip import MediaClip
+from particle_clip import ParticleClip
 from layer import Layer
 from keyframes import KeyframeTrack
 
@@ -21,7 +22,8 @@ class TimelinePanel(tk.Frame):
     def __init__(self, parent, on_clip_added=None, on_time_changed=None,
                  on_timeline_changed=None, on_layer_selected=None,
                  on_status=None, on_hand_control_toggle=None,
-                 on_calibrate=None):
+                 on_calibrate=None, on_clip_selected=None,
+                 on_particle_clip_edit=None):
         super().__init__(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
 
         self.layers = [
@@ -42,6 +44,8 @@ class TimelinePanel(tk.Frame):
         self.on_status = on_status
         self.on_hand_control_toggle = on_hand_control_toggle
         self.on_calibrate = on_calibrate
+        self.on_clip_selected = on_clip_selected
+        self.on_particle_clip_edit = on_particle_clip_edit
         self.clipboard_clip = None
         self.last_mouse_timeline_position = None
 
@@ -183,7 +187,7 @@ class TimelinePanel(tk.Frame):
         self.canvas.bind("<B1-Motion>", self._mouse_dragged)
         self.canvas.bind("<ButtonRelease-1>", self._mouse_released)
         self.canvas.bind("<Motion>", self._mouse_moved)
-        self.canvas.bind("<Double-Button-1>", self._rename_layer_from_canvas)
+        self.canvas.bind("<Double-Button-1>", self._handle_double_click)
         self.canvas.bind("<Shift-MouseWheel>", self._horizontal_wheel)
         self.canvas.bind("<MouseWheel>", self._vertical_wheel)
         self.canvas.bind("<Button-4>", self._vertical_wheel)
@@ -372,7 +376,12 @@ class TimelinePanel(tk.Frame):
                             clip,
                             clip.start_time,
                             clip.duration,
-                            clip.source_start_time
+                            clip.source_start_time,
+                            (
+                                clip.history_state()
+                                if clip.media_type == "particles"
+                                else None
+                            ),
                         )
                         for clip in layer.clips
                     )
@@ -412,10 +421,18 @@ class TimelinePanel(tk.Frame):
                 for name, track_data in keyframe_states
             }
             layer.clips = []
-            for clip, start_time, duration, source_start_time in clip_states:
+            for (
+                clip,
+                start_time,
+                duration,
+                source_start_time,
+                particle_state,
+            ) in clip_states:
                 clip.start_time = start_time
                 clip.duration = duration
                 clip.source_start_time = source_start_time
+                if particle_state is not None:
+                    clip.restore_history_state(particle_state)
                 layer.clips.append(clip)
             self.layers.append(layer)
 
@@ -532,9 +549,7 @@ class TimelinePanel(tk.Frame):
         clip = MediaClip(file_path, start_time=start_time)
         layer = self.layers[layer_index]
         layer.add_clip(clip)
-        self.select_layer(layer)
-        self.selected_clip = clip
-        self.selected_clip_layer = layer
+        self._select_clip(layer, clip)
 
         self.timeline_duration = max(self.timeline_duration, clip.end_time + 5.0)
         self.redraw()
@@ -557,6 +572,7 @@ class TimelinePanel(tk.Frame):
         if self.selected_clip is clip:
             self.selected_clip = None
             self.selected_clip_layer = None
+            self._notify_clip_selected(None, None)
         self.redraw()
         self._notify_timeline_changed()
 
@@ -577,9 +593,7 @@ class TimelinePanel(tk.Frame):
             clip.end_time if start_time is None else float(start_time)
         )
         layer.add_clip(duplicate)
-        self.select_layer(layer)
-        self.selected_clip = duplicate
-        self.selected_clip_layer = layer
+        self._select_clip(layer, duplicate)
         self.timeline_duration = max(
             self.timeline_duration,
             duplicate.end_time + 5.0
@@ -620,9 +634,7 @@ class TimelinePanel(tk.Frame):
         clip.duration = left_duration
 
         layer.clips.insert(layer.clips.index(clip) + 1, right_clip)
-        self.select_layer(layer)
-        self.selected_clip = right_clip
-        self.selected_clip_layer = layer
+        self._select_clip(layer, right_clip)
         self.timeline_duration = max(
             self.timeline_duration,
             original_end
@@ -661,9 +673,7 @@ class TimelinePanel(tk.Frame):
         )
         layer = self.layers[layer_index]
         layer.add_clip(pasted_clip)
-        self.select_layer(layer)
-        self.selected_clip = pasted_clip
-        self.selected_clip_layer = layer
+        self._select_clip(layer, pasted_clip)
         self.timeline_duration = max(
             self.timeline_duration,
             pasted_clip.end_time + 5.0
@@ -677,10 +687,48 @@ class TimelinePanel(tk.Frame):
         return pasted_clip
 
     def _select_clip(self, layer, clip):
-        self.select_layer(layer)
+        if layer is not None:
+            self.select_layer(layer)
         self.selected_clip = clip
         self.selected_clip_layer = layer
         self.redraw()
+        self._notify_clip_selected(clip, layer)
+
+    def _notify_clip_selected(self, clip, layer):
+        callback = getattr(self, "on_clip_selected", None)
+        if callback is not None:
+            callback(clip, layer)
+
+    def create_particle_clip(self, layer=None, start_time=None):
+        layer = layer or self.selected_layer
+        if layer not in self.layers:
+            return None
+        start_time = self.current_time if start_time is None else start_time
+        clip = ParticleClip(start_time=start_time)
+        layer.add_clip(clip)
+        self.timeline_duration = max(
+            self.timeline_duration,
+            clip.end_time + 5.0,
+        )
+        self._select_clip(layer, clip)
+        self._notify_timeline_changed()
+        return clip
+
+    def _handle_double_click(self, event):
+        timeline_x = self.canvas.canvasx(event.x)
+        timeline_y = self.canvas.canvasy(event.y)
+        layer, clip = self._find_clip_at_position(timeline_x, timeline_y)
+        if clip is not None:
+            self._select_clip(layer, clip)
+            edit_callback = getattr(self, "on_particle_clip_edit", None)
+            if (
+                clip.media_type == "particles"
+                and edit_callback is not None
+            ):
+                edit_callback(clip, layer)
+                return "break"
+        self._rename_layer_from_canvas(event)
+        return None
 
     def _find_clip_at_position(self, timeline_x, timeline_y):
         if timeline_y < self.RULER_HEIGHT:
@@ -823,6 +871,7 @@ class TimelinePanel(tk.Frame):
             self.selected_clip = None
             self.selected_clip_layer = None
             self.redraw()
+            self._notify_clip_selected(None, None)
 
         layer_index = self._layer_reorder_handle_at_position(
             timeline_x, timeline_y
@@ -1250,6 +1299,9 @@ class TimelinePanel(tk.Frame):
                 if clip.media_type == "video":
                     fill = VIDEO_CLIP
                     prefix = "VID "
+                elif clip.media_type == "particles":
+                    fill = PARTICLE_CLIP
+                    prefix = "FX "
                 else:
                     fill = IMAGE_CLIP
                     prefix = "IMG "

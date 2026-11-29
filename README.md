@@ -80,3 +80,20 @@ Use **Select** to choose a visible layer in the viewport, **Move** to drag it,
 and **Resize** to drag a corner handle for uniform scaling. If a transform
 property already has keyframes, the edit updates that property at the playhead;
 completed drags are recorded in timeline undo history.
+
+## Particle emitters
+
+Choose **Particles** in the Inspector to add an emitter to the selected layer
+at the playhead. Choose a reference image and edit opacity, speed, gravity, size
+variation, scattering angle, speed variance, and direction in the emitter
+window; diamond buttons add or remove keys at the playhead for speed, size
+variation, scattering, speed variance, and other settings. Scattering spreads
+particles within a cone around the emitter direction; speed variance randomly
+changes each particle's speed by up to the chosen percentage. The **Position**
+and **Size** buttons set transform keys for viewport movement and resizing.
+Layer hue, saturation, value, and opacity effects also apply to its particles.
+Double-click the timeline clip to reopen its settings.
+When selected, the source is highlighted in pink; use **Move** or **Resize** to
+adjust it and drag the direction ray to aim it. Particles are evaluated
+deterministically at each frame and are included in viewport playback and
+video/still exports.

@@ -36,6 +36,8 @@ from scene_separation import SceneSeparationWindow
 from media_clip import MediaClip
 from layer import Layer
 from keyframes import KeyframeTrack
+from particle_clip import ParticleClip
+from particle_settings_window import ParticleSettingsWindow
 from transform_handler import TransformHandler
 
 
@@ -73,6 +75,7 @@ class Workspace(tk.Frame):
         self.on_status = on_status
         self.on_project_modified = on_project_modified
         self.scene_separation_windows = []
+        self.particle_windows = []
         self._initial_sashes_set = False
         self._initial_sash_job = None
 
@@ -167,6 +170,12 @@ class Workspace(tk.Frame):
             on_layer_selected=
                 self._on_layer_selected,
 
+            on_clip_selected=
+                self._on_clip_selected,
+
+            on_particle_clip_edit=
+                self._open_particle_clip_editor,
+
             on_status=
                 on_status,
 
@@ -199,6 +208,7 @@ class Workspace(tk.Frame):
             self.layer_effects_container,
             on_scene_separation=self._open_scene_separation,
             on_hue_saturation=self._open_hue_saturation,
+            on_particles=self._add_particle_emitter,
         )
 
         self.layer_effects_container.pack_propagate(False)
@@ -259,6 +269,9 @@ class Workspace(tk.Frame):
             select_layer=self._on_viewport_layer_selected,
             on_transform_changed=self._on_viewport_transform_changed,
             on_transform_finished=self.timeline._notify_timeline_changed,
+            get_selected_particle_clip=lambda: (
+                self.display.selected_particle_clip
+            ),
         )
         self.display.set_transform_handler(self.transform_handler)
 
@@ -348,6 +361,11 @@ class Workspace(tk.Frame):
             self.on_project_modified()
 
     def _on_viewport_layer_selected(self, layer):
+        if (
+            self.timeline.selected_clip is not None
+            and self.timeline.selected_clip_layer is not layer
+        ):
+            self.timeline._select_clip(None, None)
         self.timeline.select_layer(layer)
         self.display.render_viewport()
 
@@ -375,12 +393,7 @@ class Workspace(tk.Frame):
                         for name, track in layer.keyframe_tracks.items()
                     },
                     "clips": [
-                        {
-                            "file_path": clip.file_path,
-                            "start_time": clip.start_time,
-                            "duration": clip.duration,
-                            "source_start_time": clip.source_start_time,
-                        }
+                        self._serialize_clip(clip)
                         for clip in layer.clips
                     ],
                 }
@@ -395,6 +408,18 @@ class Workspace(tk.Frame):
                 ),
             },
         }
+
+    @staticmethod
+    def _serialize_clip(clip):
+        if clip.media_type == "particles":
+            return clip.to_dict()
+        clip_data = {
+            "file_path": clip.file_path,
+            "start_time": clip.start_time,
+            "duration": clip.duration,
+            "source_start_time": clip.source_start_time,
+        }
+        return clip_data
 
     def load_project_state(self, state):
         layers = []
@@ -413,14 +438,16 @@ class Workspace(tk.Frame):
                 for name, track_data in layer_data.get("keyframes", {}).items()
             }
             for clip_data in layer_data["clips"]:
-                layer.add_clip(
-                    MediaClip(
+                if clip_data.get("type") == "particles":
+                    clip = ParticleClip.from_dict(clip_data)
+                else:
+                    clip = MediaClip(
                         clip_data["file_path"],
                         start_time=clip_data["start_time"],
                         duration=clip_data["duration"],
                         source_start_time=clip_data["source_start_time"],
                     )
-                )
+                layer.add_clip(clip)
             layers.append(layer)
 
         self.assets.replace_assets(state["assets"])
@@ -493,6 +520,46 @@ class Workspace(tk.Frame):
 
     def _on_layer_selected(self, layer):
         self.layer_effects.set_layer(layer)
+
+    def _on_clip_selected(self, clip, _layer):
+        if clip is not None and clip.media_type == "particles":
+            self.display.set_selected_particle_clip(clip)
+        else:
+            self.display.set_selected_particle_clip(None)
+
+    def _add_particle_emitter(self):
+        layer = self.timeline.selected_layer
+        if layer is None:
+            if self.on_status is not None:
+                self.on_status("Select a layer before adding particles.")
+            return
+        clip = self.timeline.create_particle_clip(
+            layer,
+            self.timeline.current_time,
+        )
+        if clip is not None:
+            self._open_particle_clip_editor(clip, layer)
+
+    def _open_particle_clip_editor(self, clip, _layer):
+        for window in self.particle_windows:
+            if window.clip is clip:
+                window.lift()
+                window.focus_force()
+                return
+
+        window = ParticleSettingsWindow(
+            self,
+            clip,
+            get_current_time=lambda: self.timeline.current_time,
+            on_change=self._on_particle_changed,
+            on_commit=self.timeline._notify_timeline_changed,
+            on_close=lambda closed: self.particle_windows.remove(closed),
+        )
+        self.particle_windows.append(window)
+
+    def _on_particle_changed(self):
+        self.display.render_viewport()
+        self._notify_project_modified()
 
     def _open_hue_saturation(self):
         layer = self.timeline.selected_layer
@@ -967,6 +1034,15 @@ class Workspace(tk.Frame):
         self
     ):
 
+        selected_clip = self.timeline.selected_clip
+        self.display.selected_particle_clip = (
+            selected_clip
+            if (
+                selected_clip is not None
+                and selected_clip.media_type == "particles"
+            )
+            else None
+        )
         self.display.set_viewport_layers(
             self.timeline.layers
         )

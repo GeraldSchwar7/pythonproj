@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 from display_panel import apply_hsv_adjustment
+from particle_rendering import render_particle_overlay
 
 
 class ExportCancelled(Exception):
@@ -136,85 +137,152 @@ def _render_frame(
     decoder_frames,
     video_frame_cache,
     image_cache,
+    particle_image_cache=None,
 ):
     width, height = resolution
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 255))
+    particle_image_cache = (
+        image_cache if particle_image_cache is None else particle_image_cache
+    )
 
     for layer in reversed(layers):
         if not _layer_property(layer, "visible", project_time, True):
             continue
 
         clip = layer.get_clip_at_time(project_time)
-        if clip is None:
-            continue
-
-        if clip.media_type == "video":
-            frame = _read_video_frame(
+        if clip is not None:
+            _composite_media_clip(
+                canvas,
+                layer,
                 clip,
                 project_time,
+                resolution,
                 captures,
                 decoder_frames,
                 video_frame_cache,
+                image_cache,
             )
-            frame_height, frame_width = frame.shape[:2]
-            image = Image.fromarray(
-                cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            ).convert("RGBA")
-        else:
-            image = image_cache.get(clip.file_path)
-            if image is None:
-                with Image.open(clip.file_path) as source:
-                    image = source.convert("RGBA")
-                image_cache[clip.file_path] = image
-            frame_width, frame_height = image.size
 
-        scale = min(width / frame_width, height / frame_height)
-        scale *= _layer_property(layer, "scale", project_time, 1.0)
-        image_size = (
-            max(1, int(frame_width * scale)),
-            max(1, int(frame_height * scale)),
-        )
-        if image.size != image_size:
-            image = image.resize(image_size, Image.Resampling.LANCZOS)
-
-        image = apply_hsv_adjustment(
-            image,
-            _layer_property(layer, "hue_shift", project_time, 0.0),
-            _layer_property(layer, "saturation", project_time, 1.0),
-            _layer_property(layer, "value", project_time, 1.0),
-        )
-        opacity = max(
-            0.0,
-            min(
-                1.0,
-                _layer_property(layer, "opacity", project_time, 1.0),
-            ),
-        )
-        if opacity < 1.0:
-            alpha = image.getchannel("A").point(
-                lambda channel: int(channel * opacity)
+        particle_clips = layer.get_particle_clips_at_time(project_time)
+        if particle_clips:
+            particle_canvas = Image.new(
+                "RGBA",
+                (width, height),
+                (0, 0, 0, 0),
             )
-            image.putalpha(alpha)
-
-        center_x = width / 2 + _layer_property(
-            layer,
-            "x",
-            project_time,
-            0,
-        )
-        center_y = height / 2 + _layer_property(
-            layer,
-            "y",
-            project_time,
-            0,
-        )
-        destination = (
-            round(center_x - image.width / 2),
-            round(center_y - image.height / 2),
-        )
-        canvas.alpha_composite(image, dest=destination)
+            for particle_clip in particle_clips:
+                render_particle_overlay(
+                    particle_clip,
+                    project_time,
+                    resolution,
+                    image_cache=particle_image_cache,
+                    canvas=particle_canvas,
+                )
+            bounds = particle_canvas.getchannel("A").getbbox()
+            if bounds is not None:
+                particle_image = apply_hsv_adjustment(
+                    particle_canvas.crop(bounds),
+                    _layer_property(layer, "hue_shift", project_time, 0.0),
+                    _layer_property(layer, "saturation", project_time, 1.0),
+                    _layer_property(layer, "value", project_time, 1.0),
+                )
+                layer_opacity = max(
+                    0.0,
+                    min(
+                        1.0,
+                        _layer_property(layer, "opacity", project_time, 1.0),
+                    ),
+                )
+                if layer_opacity < 1.0:
+                    alpha = particle_image.getchannel("A").point(
+                        lambda value: int(value * layer_opacity)
+                    )
+                    particle_image.putalpha(alpha)
+                canvas.alpha_composite(
+                    particle_image,
+                    (bounds[0], bounds[1]),
+                )
 
     return cv2.cvtColor(np.asarray(canvas.convert("RGB")), cv2.COLOR_RGB2BGR)
+
+
+def _composite_media_clip(
+    canvas,
+    layer,
+    clip,
+    project_time,
+    resolution,
+    captures,
+    decoder_frames,
+    video_frame_cache,
+    image_cache,
+):
+    width, height = resolution
+    if clip.media_type == "video":
+        frame = _read_video_frame(
+            clip,
+            project_time,
+            captures,
+            decoder_frames,
+            video_frame_cache,
+        )
+        frame_height, frame_width = frame.shape[:2]
+        image = Image.fromarray(
+            cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        ).convert("RGBA")
+    else:
+        image = image_cache.get(clip.file_path)
+        if image is None:
+            with Image.open(clip.file_path) as source:
+                image = source.convert("RGBA")
+            image_cache[clip.file_path] = image
+        frame_width, frame_height = image.size
+
+    scale = min(width / frame_width, height / frame_height)
+    scale *= _layer_property(layer, "scale", project_time, 1.0)
+    image_size = (
+        max(1, int(frame_width * scale)),
+        max(1, int(frame_height * scale)),
+    )
+    if image.size != image_size:
+        image = image.resize(image_size, Image.Resampling.LANCZOS)
+
+    image = apply_hsv_adjustment(
+        image,
+        _layer_property(layer, "hue_shift", project_time, 0.0),
+        _layer_property(layer, "saturation", project_time, 1.0),
+        _layer_property(layer, "value", project_time, 1.0),
+    )
+    opacity = max(
+        0.0,
+        min(
+            1.0,
+            _layer_property(layer, "opacity", project_time, 1.0),
+        ),
+    )
+    if opacity < 1.0:
+        alpha = image.getchannel("A").point(
+            lambda channel: int(channel * opacity)
+        )
+        image.putalpha(alpha)
+
+    center_x = width / 2 + _layer_property(
+        layer,
+        "x",
+        project_time,
+        0,
+    )
+    center_y = height / 2 + _layer_property(
+        layer,
+        "y",
+        project_time,
+        0,
+    )
+    destination = (
+        round(center_x - image.width / 2),
+        round(center_y - image.height / 2),
+    )
+    canvas.alpha_composite(image, dest=destination)
 
 
 def export_video(
@@ -280,6 +348,7 @@ def export_video(
     captures, decoder_frames, video_frame_cache, image_cache = (
         _new_frame_renderer()
     )
+    particle_image_cache = {}
     error_output = tempfile.TemporaryFile()
     process = None
     completed = False
@@ -316,6 +385,7 @@ def export_video(
                 decoder_frames,
                 video_frame_cache,
                 image_cache,
+                particle_image_cache,
             )
             try:
                 process.stdin.write(frame.tobytes())
@@ -484,6 +554,7 @@ def export_frame_image(layers, project_time, resolution, destination, image_form
         )
 
     captures, decoder_frames, video_frame_cache, image_cache = _new_frame_renderer()
+    particle_image_cache = {}
     file_descriptor, temporary_path = tempfile.mkstemp(
         prefix=".project-monday-frame-",
         suffix=expected_extension,
@@ -500,6 +571,7 @@ def export_frame_image(layers, project_time, resolution, destination, image_form
             decoder_frames,
             video_frame_cache,
             image_cache,
+            particle_image_cache,
         )
         image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         image.save(temporary_path, format=image_format)

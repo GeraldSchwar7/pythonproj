@@ -1,9 +1,12 @@
 import math
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pyautogui
+from PIL import Image
 
 from app import CameraViewerApp
 from asset_browser import AssetBrowser
@@ -12,6 +15,7 @@ from gesture_controller import GestureController
 from hand_tracker import HandMouseController, HandTracker
 from layer import Layer
 from media_clip import MediaClip
+from particle_clip import ParticleClip
 from timeline_panel import TimelinePanel
 
 
@@ -874,6 +878,81 @@ class ViewportResolutionTests(unittest.TestCase):
                     expected_size,
                 )
 
+    def test_selected_particle_source_publishes_viewport_transform_geometry(self):
+        clip = ParticleClip(seed=7)
+        layer = Layer("Effects")
+        layer.add_clip(clip)
+        display = DisplayPanel.__new__(DisplayPanel)
+        display.viewport_container = Mock()
+        display.viewport_container.winfo_width.return_value = 200
+        display.viewport_container.winfo_height.return_value = 200
+        display.viewport_resolution = (100, 100)
+        display.viewport_canvas = Mock()
+        display.viewport_photos = []
+        display.viewport_layers = [layer]
+        display.viewport_time = 0.25
+        display._particle_image_cache = {}
+        display.selected_particle_clip = clip
+        display.transform_handler = Mock()
+        display._draw_viewport_bounds = Mock()
+
+        display.render_viewport()
+
+        call = display.transform_handler.set_geometry.call_args
+        self.assertEqual(call.args[0], 2.0)
+        self.assertEqual(call.args[1], [])
+        selected_geometry = call.args[2][0]
+        self.assertIs(selected_geometry[0], clip)
+        self.assertEqual(selected_geometry[1], (36.0, 36.0, 164.0, 164.0))
+        self.assertEqual(selected_geometry[2], (100.0, 100.0))
+        self.assertAlmostEqual(selected_geometry[3][0], 100.0)
+        self.assertAlmostEqual(selected_geometry[3][1], -20.0)
+
+    def test_particle_preview_applies_parent_layer_hsv_and_opacity(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = os.path.join(temporary_directory, "particle.png")
+            Image.new("RGBA", (1, 1), (0, 0, 255, 255)).save(image_path)
+            layer = Layer("Effects")
+            layer.hue_shift = 120.0
+            layer.opacity = 0.5
+            layer.add_clip(
+                ParticleClip(
+                    image_path,
+                    duration=1.0,
+                    angle=0.0,
+                    opacity=1.0,
+                    speed=0.0,
+                    gravity=0.0,
+                    size_variation=0.0,
+                    seed=1,
+                )
+            )
+            display = DisplayPanel.__new__(DisplayPanel)
+            display.viewport_container = Mock()
+            display.viewport_container.winfo_width.return_value = 8
+            display.viewport_container.winfo_height.return_value = 8
+            display.viewport_resolution = (8, 8)
+            display.viewport_canvas = Mock()
+            display.viewport_photos = []
+            display.viewport_layers = [layer]
+            display.viewport_time = 0.5
+            display._particle_image_cache = {}
+            display.selected_particle_clip = None
+            display.transform_handler = None
+            display._draw_viewport_bounds = Mock()
+
+            with patch(
+                "display_panel.ImageTk.PhotoImage",
+                return_value=object(),
+            ) as photo_image:
+                display.render_viewport()
+
+            preview = photo_image.call_args.args[0]
+
+        self.assertGreater(preview.getchannel("R").getextrema()[1], 0)
+        self.assertEqual(preview.getchannel("B").getextrema()[1], 0)
+        self.assertLess(preview.getchannel("A").getextrema()[1], 255)
+
 
 class TimelineToolTests(unittest.TestCase):
     def make_timeline(self, layer, clip, current_time=0.0):
@@ -889,10 +968,42 @@ class TimelineToolTests(unittest.TestCase):
         timeline.last_mouse_timeline_position = None
         timeline.on_layer_selected = None
         timeline.on_clip_added = None
+        timeline.on_clip_selected = None
+        timeline.on_particle_clip_edit = None
         timeline.on_status = Mock()
         timeline.redraw = Mock()
         timeline._notify_timeline_changed = Mock()
         return timeline
+
+    def test_particle_clip_is_added_at_playhead_and_selected(self):
+        layer = Layer("Effects")
+        timeline = self.make_timeline(layer, None, current_time=3.25)
+        timeline.on_clip_selected = Mock()
+
+        clip = timeline.create_particle_clip()
+
+        self.assertIsInstance(clip, ParticleClip)
+        self.assertEqual(clip.start_time, 3.25)
+        self.assertIn(clip, layer.clips)
+        self.assertIs(timeline.selected_clip, clip)
+        timeline.on_clip_selected.assert_called_once_with(clip, layer)
+
+    def test_double_click_particle_clip_opens_its_settings_callback(self):
+        layer = Layer("Effects")
+        clip = ParticleClip(start_time=1.0, duration=5.0, seed=2)
+        layer.add_clip(clip)
+        timeline = self.make_timeline(layer, clip)
+        timeline.canvas = Mock()
+        timeline.canvas.canvasx.side_effect = lambda value: value
+        timeline.canvas.canvasy.side_effect = lambda value: value
+        timeline.on_particle_clip_edit = Mock()
+
+        result = timeline._handle_double_click(
+            SimpleNamespace(x=140, y=70)
+        )
+
+        self.assertEqual(result, "break")
+        timeline.on_particle_clip_edit.assert_called_once_with(clip, layer)
 
     def test_asset_drop_is_accepted_only_inside_a_timeline_track(self):
         layer = Layer("Video")

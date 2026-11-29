@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from keyframes import KeyframeTrack
+from particle_clip import PARTICLE_ADDED_DEFAULTS, PARTICLE_PROPERTIES
 
 
 PROJECT_FORMAT = "project-monday"
@@ -70,7 +71,13 @@ def _validate_state(state):
         for clip in clips:
             if not isinstance(clip, dict):
                 raise ValueError("Project contains an invalid clip.")
-            if not isinstance(clip.get("file_path"), str) or not clip["file_path"]:
+            clip_type = clip.get("type", "media")
+            if clip_type not in ("media", "particles"):
+                raise ValueError("Project contains an unsupported clip type.")
+            file_path = clip.get("file_path")
+            if not isinstance(file_path, str) or (
+                clip_type != "particles" and not file_path
+            ):
                 raise ValueError("Project clip has an invalid media path.")
             for key in ("start_time", "duration", "source_start_time"):
                 if not _is_number(clip.get(key)) or clip[key] < 0:
@@ -79,6 +86,54 @@ def _validate_state(state):
                     )
             if clip["duration"] < 0.05:
                 raise ValueError("Project clip duration must be at least 0.05.")
+            if clip_type == "particles":
+                ranges = {
+                    "scale": (0.05, 10.0),
+                    "angle": (-180.0, 180.0),
+                    "opacity": (0.0, 1.0),
+                    "speed": (0.0, 1000.0),
+                    "gravity": (0.0, 1000.0),
+                    "size_variation": (0.0, 1.0),
+                    "scattering": (0.0, 180.0),
+                    "speed_variance": (0.0, 1.0),
+                }
+                for property_name in PARTICLE_PROPERTIES:
+                    value = clip.get(
+                        property_name,
+                        PARTICLE_ADDED_DEFAULTS.get(property_name),
+                    )
+                    if not _is_number(value):
+                        raise ValueError(
+                            "Project particle clip has an invalid {} value.".format(
+                                property_name
+                            )
+                        )
+                    if property_name in ranges:
+                        minimum, maximum = ranges[property_name]
+                        if not minimum <= value <= maximum:
+                            raise ValueError(
+                                "Project particle clip has an invalid {} value.".format(
+                                    property_name
+                                )
+                            )
+                particle_keyframes = clip.get("keyframes", {})
+                if not isinstance(particle_keyframes, dict):
+                    raise ValueError(
+                        "Project particle keyframe tracks must be an object."
+                    )
+                for property_name, track_data in particle_keyframes.items():
+                    if property_name not in PARTICLE_PROPERTIES:
+                        raise ValueError(
+                            "Project contains an invalid particle property."
+                        )
+                    KeyframeTrack.from_dict(track_data)
+                seed = clip.get("seed")
+                if (
+                    not isinstance(seed, int)
+                    or isinstance(seed, bool)
+                    or seed < 0
+                ):
+                    raise ValueError("Project particle clip has an invalid seed.")
 
     for key in ("duration", "current_time", "pixels_per_second"):
         if not _is_number(timeline.get(key)):
@@ -156,7 +211,8 @@ def save_project_file(project_path, state, bundled_media_root):
     ]
     for layer in project_copy["layers"]:
         for clip in layer["clips"]:
-            clip["file_path"] = create_reference(clip["file_path"])
+            if clip["file_path"]:
+                clip["file_path"] = create_reference(clip["file_path"])
 
     manifest = {
         "format": PROJECT_FORMAT,
@@ -281,7 +337,8 @@ def load_project_file(project_path, bundled_media_root):
             for clip in layer["clips"]:
                 if not isinstance(clip, dict):
                     raise ValueError("Project contains an invalid clip.")
-                clip["file_path"] = resolve_reference(clip.get("file_path"))
+                if clip.get("file_path"):
+                    clip["file_path"] = resolve_reference(clip["file_path"])
 
     if missing_paths:
         unique_missing = sorted(set(missing_paths))
@@ -319,7 +376,8 @@ def load_project_file(project_path, bundled_media_root):
     ]
     for layer in state["layers"]:
         for clip in layer["clips"]:
-            clip["file_path"] = restore_reference(clip["file_path"])
+            if clip.get("file_path"):
+                clip["file_path"] = restore_reference(clip["file_path"])
 
     _validate_state(state)
     return state

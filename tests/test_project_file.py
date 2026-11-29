@@ -4,6 +4,7 @@ import unittest
 
 from project_file import load_project_file, save_project_file
 from keyframes import KeyframeTrack
+from particle_clip import ParticleClip
 
 
 def _project_state(media_path):
@@ -114,6 +115,74 @@ class ProjectFileTests(unittest.TestCase):
 
             with self.assertRaisesRegex(FileNotFoundError, "clip.mp4"):
                 load_project_file(project_path, cache_path)
+
+    def test_round_trip_preserves_particle_clip_without_reference_image(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            media_path = os.path.join(temporary_directory, "clip.png")
+            with open(media_path, "wb") as media_file:
+                media_file.write(b"linked source")
+            project_path = os.path.join(temporary_directory, "edit.monday")
+            cache_path = os.path.join(temporary_directory, "cache")
+            particle_clip = ParticleClip(
+                start_time=1.5,
+                duration=3.0,
+                scattering=35.0,
+                speed_variance=0.4,
+                seed=42,
+            )
+            particle_clip.set_keyframe("opacity", 1.5, 0.4)
+            particle_clip.set_keyframe("speed", 1.5, 180.0)
+            particle_clip.set_keyframe("size_variation", 1.5, 0.3)
+            particle_clip.set_keyframe("scattering", 1.5, 45.0)
+            particle_clip.set_keyframe("speed_variance", 1.5, 0.6)
+            expected = _project_state(media_path)
+            expected["layers"][0]["clips"] = [particle_clip.to_dict()]
+
+            save_project_file(project_path, expected, cache_path)
+            actual = load_project_file(project_path, cache_path)
+            restored_clip = actual["layers"][0]["clips"][0]
+
+            self.assertEqual(restored_clip["type"], "particles")
+            self.assertEqual(restored_clip["file_path"], "")
+            self.assertEqual(restored_clip["seed"], 42)
+            self.assertEqual(restored_clip["scattering"], 35.0)
+            self.assertEqual(restored_clip["speed_variance"], 0.4)
+            for property_name in (
+                "speed",
+                "size_variation",
+                "scattering",
+                "speed_variance",
+            ):
+                self.assertEqual(
+                    restored_clip["keyframes"][property_name],
+                    particle_clip.keyframe_tracks[property_name].to_dict(),
+                )
+            self.assertEqual(
+                restored_clip["keyframes"]["opacity"],
+                particle_clip.keyframe_tracks["opacity"].to_dict(),
+            )
+
+    def test_legacy_particle_project_defaults_scattering_and_speed_variance(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            media_path = os.path.join(temporary_directory, "clip.png")
+            with open(media_path, "wb") as media_file:
+                media_file.write(b"linked source")
+            project_path = os.path.join(temporary_directory, "edit.monday")
+            cache_path = os.path.join(temporary_directory, "cache")
+            particle_state = ParticleClip(seed=42).to_dict()
+            particle_state.pop("scattering")
+            particle_state.pop("speed_variance")
+            project_state = _project_state(media_path)
+            project_state["layers"][0]["clips"] = [particle_state]
+
+            save_project_file(project_path, project_state, cache_path)
+            actual = load_project_file(project_path, cache_path)
+            restored_clip = ParticleClip.from_dict(
+                actual["layers"][0]["clips"][0]
+            )
+
+        self.assertEqual(restored_clip.scattering, 0.0)
+        self.assertEqual(restored_clip.speed_variance, 0.0)
 
 
 if __name__ == "__main__":

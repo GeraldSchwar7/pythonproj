@@ -24,6 +24,10 @@ from settings import (
     FONT,
     flat_button
 )
+from particle_rendering import (
+    particle_source_geometry,
+    render_particle_overlay,
+)
 
 
 # ============================================================
@@ -105,7 +109,9 @@ class DisplayPanel(tk.Frame):
         self._video_frame_cache = {}
         self._still_image_cache = OrderedDict()
         self._still_photo_cache = OrderedDict()
+        self._particle_image_cache = OrderedDict()
         self.transform_handler = None
+        self.selected_particle_clip = None
 
         # ==================================================
         # CAMERA WINDOW
@@ -336,6 +342,11 @@ class DisplayPanel(tk.Frame):
 
     def set_transform_handler(self, handler):
         self.transform_handler = handler
+
+    def set_selected_particle_clip(self, clip, render=True):
+        self.selected_particle_clip = clip
+        if render:
+            self.render_viewport()
 
     # ======================================================
     # VIEWPORT TIME
@@ -732,6 +743,12 @@ class DisplayPanel(tk.Frame):
                         clip
                     )
                 )
+            active_layers.extend(
+                (layer, particle_clip)
+                for particle_clip in layer.get_particle_clips_at_time(
+                    self.viewport_time
+                )
+            )
 
         # ==================================================
         # NOTHING AT CURRENT TIME
@@ -761,7 +778,15 @@ class DisplayPanel(tk.Frame):
 
             self._draw_viewport_bounds(width, height)
             if getattr(self, "transform_handler", None) is not None:
-                self.transform_handler.set_geometry(preview_scale, [])
+                self.transform_handler.set_geometry(
+                    preview_scale,
+                    [],
+                    self._selected_particle_geometry(
+                        width,
+                        height,
+                        preview_scale,
+                    ),
+                )
             return
 
         # ==================================================
@@ -769,12 +794,74 @@ class DisplayPanel(tk.Frame):
         # ==================================================
 
         layer_bounds = []
+        particle_canvas = None
+        particle_layer = None
+
+        def flush_particle_canvas():
+            nonlocal particle_canvas, particle_layer
+            if particle_canvas is None:
+                return
+            bounds = particle_canvas.getchannel("A").getbbox()
+            if bounds is not None:
+                particle_image = apply_hsv_adjustment(
+                    particle_canvas.crop(bounds),
+                    self._layer_property(particle_layer, "hue_shift"),
+                    self._layer_property(particle_layer, "saturation"),
+                    self._layer_property(particle_layer, "value"),
+                )
+                layer_opacity = max(
+                    0.0,
+                    min(
+                        1.0,
+                        self._layer_property(particle_layer, "opacity"),
+                    ),
+                )
+                if layer_opacity < 1.0:
+                    alpha = particle_image.getchannel("A").point(
+                        lambda value: int(value * layer_opacity)
+                    )
+                    particle_image.putalpha(alpha)
+                particle_photo = ImageTk.PhotoImage(
+                    particle_image
+                )
+                self.viewport_photos.append(particle_photo)
+                self.viewport_canvas.create_image(
+                    bounds[0],
+                    bounds[1],
+                    image=particle_photo,
+                    anchor="nw",
+                )
+            particle_canvas = None
+            particle_layer = None
+
         for (
             layer,
             clip
         ) in active_layers:
 
             try:
+                if clip.media_type == "particles":
+                    if not clip.file_path:
+                        continue
+                    if particle_layer is not layer:
+                        flush_particle_canvas()
+                        particle_layer = layer
+                        particle_canvas = Image.new(
+                            "RGBA",
+                            (width, height),
+                            (0, 0, 0, 0),
+                        )
+                    render_particle_overlay(
+                        clip,
+                        self.viewport_time,
+                        (width, height),
+                        preview_scale=preview_scale,
+                        image_cache=self._particle_image_cache,
+                        canvas=particle_canvas,
+                    )
+                    continue
+
+                flush_particle_canvas()
                 layer_scale = self._layer_property(layer, "scale")
                 layer_opacity = self._layer_property(layer, "opacity")
                 hue_shift = self._layer_property(layer, "hue_shift")
@@ -857,9 +944,32 @@ class DisplayPanel(tk.Frame):
                     error
                 )
 
+        flush_particle_canvas()
+
         self._draw_viewport_bounds(width, height)
         if getattr(self, "transform_handler", None) is not None:
-            self.transform_handler.set_geometry(preview_scale, layer_bounds)
+            self.transform_handler.set_geometry(
+                preview_scale,
+                layer_bounds,
+                self._selected_particle_geometry(
+                    width,
+                    height,
+                    preview_scale,
+                ),
+            )
+
+    def _selected_particle_geometry(self, width, height, preview_scale):
+        clip = self.selected_particle_clip
+        if clip is None:
+            return []
+        bounds, center, ray_end = particle_source_geometry(
+            clip,
+            self.viewport_time,
+            (width, height),
+            preview_scale,
+            self._particle_image_cache,
+        )
+        return [(clip, bounds, center, ray_end)]
 
     def _draw_viewport_bounds(self, width, height):
         self.viewport_canvas.create_rectangle(

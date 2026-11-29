@@ -11,6 +11,7 @@ from PIL import Image
 import exporter
 from layer import Layer
 from media_clip import MediaClip
+from particle_clip import ParticleClip
 
 
 class FakeInput:
@@ -76,6 +77,73 @@ class ExporterTests(unittest.TestCase):
 
         self.assertEqual(frame.shape, (4, 4, 3))
         self.assertTrue(np.allclose(frame[2, 2], (0, 0, 128), atol=1))
+
+    def test_render_frame_composites_particles_over_layer_media(self):
+        image_path = os.path.join(self.temp_directory.name, "particle.png")
+        Image.new("RGBA", (1, 1), (0, 0, 255, 255)).save(image_path)
+        layer = self._image_layer()
+        layer.clips[0].duration = 1.0
+        layer.add_clip(
+            ParticleClip(
+                image_path,
+                duration=1.0,
+                x=0.0,
+                y=0.0,
+                scale=1.0,
+                angle=0.0,
+                opacity=1.0,
+                speed=0.0,
+                gravity=0.0,
+                size_variation=0.0,
+                seed=1,
+            )
+        )
+
+        frame = exporter._render_frame(
+            [layer],
+            0.5,
+            (8, 8),
+            {},
+            {},
+            {},
+            {},
+        )
+
+        self.assertTrue(np.any(frame[:, :, 0] > 0))
+        self.assertTrue(np.any(frame[:, :, 2] > 0))
+
+    def test_layer_hsv_effect_is_applied_to_particle_emitters(self):
+        image_path = os.path.join(self.temp_directory.name, "particle.png")
+        Image.new("RGBA", (1, 1), (0, 0, 255, 255)).save(image_path)
+        layer = Layer("Effects")
+        layer.hue_shift = 120.0
+        layer.add_clip(
+            ParticleClip(
+                image_path,
+                duration=1.0,
+                x=0.0,
+                y=0.0,
+                angle=0.0,
+                opacity=1.0,
+                speed=0.0,
+                gravity=0.0,
+                size_variation=0.0,
+                seed=1,
+            )
+        )
+
+        frame = exporter._render_frame(
+            [layer],
+            0.5,
+            (8, 8),
+            {},
+            {},
+            {},
+            {},
+        )
+
+        self.assertTrue(np.any(frame[:, :, 2] > 0))
+        self.assertFalse(np.any(frame[:, :, 0] > 0))
 
     def test_export_writes_frames_and_reports_progress(self):
         layer = self._image_layer()
