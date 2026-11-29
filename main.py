@@ -452,25 +452,49 @@ def main():
         app_class = None
         for index, (label, check) in enumerate(checks):
             events.put(("progress", index, label))
-            check_result = check()
-            if index == 0:
-                result, app_class = check_result
-            else:
-                result = check_result
+            try:
+                check_result = check()
+                if index == 0:
+                    result, app_class = check_result
+                else:
+                    result = check_result
+            except Exception as error:
+                result = {
+                    "severity": "error",
+                    "message": "Startup check '{}' crashed: {}".format(
+                        label,
+                        error,
+                    ),
+                }
+                if index == 0:
+                    app_class = None
             results.append(result)
             events.put(("result", index + 1, result))
         events.put(("complete", results, app_class))
 
     def launch_editor(app_class, warnings, viewport_resolution):
-        for child in root.winfo_children():
-            child.destroy()
-        root.resizable(True, True)
-        app = app_class(
-            root,
-            viewport_resolution=viewport_resolution,
-        )
-        if warnings:
-            app.set_status("Startup warning: " + "; ".join(warnings))
+        try:
+            app = app_class(
+                root,
+                viewport_resolution=viewport_resolution,
+            )
+            container.destroy()
+            root.resizable(True, True)
+            if warnings:
+                app.set_status("Startup warning: " + "; ".join(warnings))
+        except Exception as error:
+            status_label.configure(
+                text="The editor crashed while starting.",
+                fg=DANGER,
+            )
+            details_label.configure(
+                text=str(error),
+                fg=DANGER,
+            )
+            root.geometry("640x360")
+            root.resizable(True, True)
+            progress.pack_forget()
+            exit_button.pack(anchor="e", pady=(12, 0))
 
     def choose_resolution_and_launch(app_class, warnings):
         viewport_resolution = _choose_viewport_resolution(root)
