@@ -419,8 +419,8 @@ class HandTracker:
             y2 - y1
         )
 
-    def detect_pinch(self, frame):
-        state = self.update_pinch(frame)
+    def detect_pinch(self, frame, handedness="Left"):
+        state = self.update_pinch(frame, handedness)
         return state["pressed"]
 
     def cancel_pinch(self):
@@ -442,11 +442,11 @@ class HandTracker:
         self._reset_pinch_state()
         return state
 
-    def update_pinch(self, frame):
-        distance = self.get_distance(frame, 4, 8)
-        palm_size = self.get_distance(frame, 0, 9)
+    def update_pinch(self, frame, handedness="Left"):
+        distance = self.get_distance(frame, 4, 8, handedness)
+        palm_size = self.get_distance(frame, 0, 9, handedness)
         try:
-            hand_position = self.get_palm_center(frame)
+            hand_position = self.get_palm_center(frame, handedness)
         except (AttributeError, TypeError):
             hand_position = None
         current_time = time.monotonic()

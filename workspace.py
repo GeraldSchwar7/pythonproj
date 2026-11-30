@@ -65,6 +65,7 @@ class Workspace(tk.Frame):
         on_status=None,
         on_hand_control_toggle=None,
         on_calibrate=None,
+        on_swap_hands=None,
         viewport_resolution=(1920, 1080),
         on_project_modified=None,
     ):
@@ -193,7 +194,10 @@ class Workspace(tk.Frame):
                 on_hand_control_toggle,
 
             on_calibrate=
-                on_calibrate
+                on_calibrate,
+
+            on_swap_hands=
+                on_swap_hands
         )
 
         self.timeline_container.pack_propagate(False)
@@ -574,14 +578,43 @@ class Workspace(tk.Frame):
         self._hand_change_pending = False
         self.timeline._notify_timeline_changed()
 
+    def is_effect_hand_control_active(self):
+        target = self._active_hand_effect_target
+        if target is None:
+            return False
+
+        owner = target.get("owner")
+        if owner is None:
+            self._set_active_hand_effect_target(None)
+            return False
+
+        try:
+            if not owner.winfo_exists():
+                self._set_active_hand_effect_target(None)
+                return False
+        except tk.TclError:
+            self._set_active_hand_effect_target(None)
+            return False
+
+        popup_is_open = (
+            owner in self.particle_windows
+            or owner in self.hsv_windows.values()
+        )
+        if not popup_is_open:
+            self._set_active_hand_effect_target(None)
+            return False
+
+        return True
+
     def update_effect_hand_controls(self, state):
         if state is None:
             self._commit_hand_timeline_changes()
             return
-        target = self._active_hand_effect_target
-        if target is None:
+
+        if not self.is_effect_hand_control_active():
             return
 
+        target = self._active_hand_effect_target
         property_name = target["get_active_property"]()
         if property_name is None:
             return

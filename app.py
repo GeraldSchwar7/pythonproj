@@ -56,6 +56,8 @@ class CameraViewerApp:
         self._update_frame_job = None
         self.pinch_drag_allowed = False
         self.hand_control_paused = False
+        self.normal_hand = "Left"
+        self.effect_hand = "Right"
         self.latest_hand_position = None
         self.last_frame_size = None
         self.hand_settings_window = None
@@ -128,6 +130,7 @@ class CameraViewerApp:
             on_status=self.set_status,
             on_hand_control_toggle=self.toggle_hand_control,
             on_calibrate=self.open_hand_control_settings,
+            on_swap_hands=self.swap_hand_roles,
             viewport_resolution=viewport_resolution,
             on_project_modified=self._mark_project_dirty,
         )
@@ -268,6 +271,31 @@ class CameraViewerApp:
     def _toggle_hand_control_from_keyboard(self, event):
         self.toggle_hand_control()
         return "break"
+
+    def swap_hand_roles(self):
+        if self.hand_mouse.is_mouse_down:
+            self.hand_mouse.mouse_up()
+        self.hand_tracker.cancel_pinch()
+        self.gesture_controller.reset_tool_gesture()
+        self.effect_hand_controller.reset()
+        self.right_hand_smoother.reset()
+        self.workspace.update_effect_hand_controls(None)
+        self.pinch_drag_allowed = False
+
+        self.normal_hand, self.effect_hand = (
+            self.effect_hand,
+            self.normal_hand,
+        )
+        self.workspace.timeline.set_hand_roles(
+            self.normal_hand,
+            self.effect_hand,
+        )
+        self.set_status(
+            "Hand roles swapped: {} = normal controls, {} = effects".format(
+                self.normal_hand,
+                self.effect_hand,
+            )
+        )
 
     def toggle_hand_control(self):
         self.set_hand_control_paused(not self.hand_control_paused)
@@ -1481,7 +1509,8 @@ class CameraViewerApp:
             # ========================================
 
             landmarks = self.hand_tracker.get_landmarks(
-                frame
+                frame,
+                self.normal_hand,
             )
 
             # ========================================
@@ -1494,26 +1523,36 @@ class CameraViewerApp:
 
             self._process_hand_controls(frame, landmarks)
 
-            right_hand_landmarks = self.hand_tracker.get_landmarks(
+            effect_hand_landmarks = self.hand_tracker.get_landmarks(
                 frame,
-                "Right",
+                self.effect_hand,
             )
-            smoothed_right_hand_landmarks = self.right_hand_smoother.update(
-                right_hand_landmarks
+            smoothed_effect_hand_landmarks = self.right_hand_smoother.update(
+                effect_hand_landmarks
             )
-            effect_hand_state = (
-                None
-                if self.hand_control_paused
-                else self.effect_hand_controller.update(
-                    smoothed_right_hand_landmarks
-                )
-            )
-            self.workspace.update_effect_hand_controls(effect_hand_state)
 
-            if smoothed_right_hand_landmarks is not None:
+            effect_popup_open = (
+                not self.hand_control_paused
+                and self.workspace.is_effect_hand_control_active()
+            )
+
+            if effect_popup_open:
+                effect_hand_state = self.effect_hand_controller.update(
+                    smoothed_effect_hand_landmarks
+                )
+                self.workspace.update_effect_hand_controls(effect_hand_state)
+            else:
+                self.effect_hand_controller.reset()
+                self.right_hand_smoother.reset()
+                self.workspace.update_effect_hand_controls(None)
+
+            if (
+                effect_popup_open
+                and smoothed_effect_hand_landmarks is not None
+            ):
                 fingertip_indices = {4, 8, 12, 16, 20}
                 for landmark_index, point in (
-                    smoothed_right_hand_landmarks.items()
+                    smoothed_effect_hand_landmarks.items()
                 ):
                     color = (
                         (0, 165, 255)
@@ -1529,11 +1568,11 @@ class CameraViewerApp:
                         -1,
                     )
 
-                wrist = smoothed_right_hand_landmarks.get(0)
+                wrist = smoothed_effect_hand_landmarks.get(0)
                 if wrist is not None:
                     cv2.putText(
                         frame,
-                        "R",
+                        self.effect_hand[0].upper(),
                         (round(wrist[0]) + 7, round(wrist[1]) - 7),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.5,
@@ -1544,9 +1583,9 @@ class CameraViewerApp:
 
             # frame = self.hand_tracker.draw(frame)
 
-            index_finger = self.hand_tracker.get_index_finger(frame)
+            index_finger = self.hand_tracker.get_index_finger(frame, self.normal_hand)
             self.latest_hand_position = index_finger
-            thumb = self.hand_tracker.get_thumb(frame)
+            thumb = self.hand_tracker.get_thumb(frame, self.normal_hand)
 
             if index_finger is not None:
 
@@ -1614,7 +1653,7 @@ class CameraViewerApp:
         detected_tool = self.gesture_controller.detect_tool_gesture(
             landmarks
         )
-        pinch_state = self.hand_tracker.update_pinch(frame)
+        pinch_state = self.hand_tracker.update_pinch(frame, self.normal_hand)
 
         tool_gesture = (
             detected_tool
@@ -1662,7 +1701,7 @@ class CameraViewerApp:
             else:
                 self.hand_mouse.click()
 
-        index_finger = self.hand_tracker.get_index_finger(frame)
+        index_finger = self.hand_tracker.get_index_finger(frame, self.normal_hand)
         if (
             index_finger is not None
             and not pinch_state["pinching"]

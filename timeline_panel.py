@@ -41,7 +41,7 @@ class TimelinePanel(tk.Frame):
     def __init__(self, parent, on_clip_added=None, on_time_changed=None,
                  on_timeline_changed=None, on_layer_selected=None,
                  on_status=None, on_hand_control_toggle=None,
-                 on_calibrate=None, on_clip_selected=None,
+                 on_calibrate=None, on_swap_hands=None, on_clip_selected=None,
                  on_particle_clip_edit=None,
                  on_layer_effects_edit=None):
         super().__init__(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
@@ -64,6 +64,7 @@ class TimelinePanel(tk.Frame):
         self.on_status = on_status
         self.on_hand_control_toggle = on_hand_control_toggle
         self.on_calibrate = on_calibrate
+        self.on_swap_hands = on_swap_hands
         self.on_clip_selected = on_clip_selected
         self.on_particle_clip_edit = on_particle_clip_edit
         self.on_layer_effects_edit = on_layer_effects_edit
@@ -156,6 +157,12 @@ class TimelinePanel(tk.Frame):
             "Calibrate",
             self._open_hand_control_settings
         ).pack(side="left", padx=2)
+        self.swap_hands_button = flat_button(
+            header,
+            "Swap Hands (Normal: L / Effects: R)",
+            self._swap_hands
+        )
+        self.swap_hands_button.pack(side="left", padx=2)
 
         flat_button(
             header,
@@ -238,6 +245,20 @@ class TimelinePanel(tk.Frame):
     def _open_hand_control_settings(self):
         if self.on_calibrate is not None:
             self.on_calibrate()
+
+    def _swap_hands(self):
+        if self.on_swap_hands is not None:
+            self.on_swap_hands()
+
+    def set_hand_roles(self, normal_hand, effect_hand):
+        self.swap_hands_button.configure(
+            text=(
+                "Swap Hands (Normal: {} / Effects: {})".format(
+                    normal_hand[0].upper(),
+                    effect_hand[0].upper(),
+                )
+            )
+        )
 
     def select_layer(self, layer):
         if layer is None:
