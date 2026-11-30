@@ -1,4 +1,3 @@
-import math
 import tkinter as tk
 
 from settings import (
@@ -26,8 +25,7 @@ from tool_panel import (
 )
 
 from timeline_panel import (
-    LAYER_KEYFRAME_COLORS,
-    TimelinePanel,
+    TimelinePanel
 )
 
 from layer_effects_panel import (
@@ -65,7 +63,6 @@ class Workspace(tk.Frame):
         on_status=None,
         on_hand_control_toggle=None,
         on_calibrate=None,
-        on_swap_hands=None,
         viewport_resolution=(1920, 1080),
         on_project_modified=None,
     ):
@@ -79,11 +76,6 @@ class Workspace(tk.Frame):
         self.on_project_modified = on_project_modified
         self.scene_separation_windows = []
         self.particle_windows = []
-        self.hsv_windows = {}
-        self._hsv_hand_targets = {}
-        self._active_hand_effect_target = None
-        self._hand_change_commit_job = None
-        self._hand_change_pending = False
         self._initial_sashes_set = False
         self._initial_sash_job = None
 
@@ -184,9 +176,6 @@ class Workspace(tk.Frame):
             on_particle_clip_edit=
                 self._open_particle_clip_editor,
 
-            on_layer_effects_edit=
-                self._open_layer_effect_list,
-
             on_status=
                 on_status,
 
@@ -194,10 +183,7 @@ class Workspace(tk.Frame):
                 on_hand_control_toggle,
 
             on_calibrate=
-                on_calibrate,
-
-            on_swap_hands=
-                on_swap_hands
+                on_calibrate
         )
 
         self.timeline_container.pack_propagate(False)
@@ -554,106 +540,11 @@ class Workspace(tk.Frame):
         if clip is not None:
             self._open_particle_clip_editor(clip, layer)
 
-    def _set_active_hand_effect_target(self, target):
-        if self._active_hand_effect_target is target:
-            return
-        self._commit_hand_timeline_changes()
-        self._active_hand_effect_target = target
-
-    def _schedule_hand_timeline_commit(self):
-        self._hand_change_pending = True
-        if self._hand_change_commit_job is not None:
-            self.after_cancel(self._hand_change_commit_job)
-        self._hand_change_commit_job = self.after(
-            400,
-            self._commit_hand_timeline_changes,
-        )
-
-    def _commit_hand_timeline_changes(self):
-        if self._hand_change_commit_job is not None:
-            self.after_cancel(self._hand_change_commit_job)
-            self._hand_change_commit_job = None
-        if not self._hand_change_pending:
-            return
-        self._hand_change_pending = False
-        self.timeline._notify_timeline_changed()
-
-    def is_effect_hand_control_active(self):
-        target = self._active_hand_effect_target
-        if target is None:
-            return False
-
-        owner = target.get("owner")
-        if owner is None:
-            self._set_active_hand_effect_target(None)
-            return False
-
-        try:
-            if not owner.winfo_exists():
-                self._set_active_hand_effect_target(None)
-                return False
-        except tk.TclError:
-            self._set_active_hand_effect_target(None)
-            return False
-
-        popup_is_open = (
-            owner in self.particle_windows
-            or owner in self.hsv_windows.values()
-        )
-        if not popup_is_open:
-            self._set_active_hand_effect_target(None)
-            return False
-
-        return True
-
-    def update_effect_hand_controls(self, state):
-        if state is None:
-            self._commit_hand_timeline_changes()
-            return
-
-        if not self.is_effect_hand_control_active():
-            return
-
-        target = self._active_hand_effect_target
-        property_name = target["get_active_property"]()
-        if property_name is None:
-            return
-        if state.get("keyframe"):
-            target["toggle_keyframe"](property_name)
-            self._commit_hand_timeline_changes()
-            return
-        if not state.get("active"):
-            return
-
-        changed = False
-        if state.get("mode") == "distance":
-            changed = target["set_normalized_value"](
-                property_name,
-                state["normalized_value"],
-            )
-        elif state.get("mode") == "rotation":
-            changed = target["rotate_value"](
-                property_name,
-                state["rotation_delta"],
-            )
-        if changed:
-            self._schedule_hand_timeline_commit()
-
-    def _on_particle_window_closed(self, window):
-        if window in self.particle_windows:
-            self.particle_windows.remove(window)
-        target = self._active_hand_effect_target
-        if target is not None and target.get("owner") is window:
-            self._set_active_hand_effect_target(None)
-
     def _open_particle_clip_editor(self, clip, _layer):
         for window in self.particle_windows:
             if window.clip is clip:
                 window.lift()
                 window.focus_force()
-                self._set_active_hand_effect_target(
-                    self._particle_hand_target(window)
-                )
                 return
 
         window = ParticleSettingsWindow(
@@ -662,107 +553,19 @@ class Workspace(tk.Frame):
             get_current_time=lambda: self.timeline.current_time,
             on_change=self._on_particle_changed,
             on_commit=self.timeline._notify_timeline_changed,
-            on_close=self._on_particle_window_closed,
+            on_close=lambda closed: self.particle_windows.remove(closed),
         )
         self.particle_windows.append(window)
-        self._set_active_hand_effect_target(
-            self._particle_hand_target(window)
-        )
-
-    @staticmethod
-    def _particle_hand_target(window):
-        return {
-            "owner": window,
-            "get_active_property": lambda: window.active_hand_property,
-            "set_normalized_value": window.set_hand_normalized_value,
-            "rotate_value": window.rotate_hand_value,
-            "toggle_keyframe": window.toggle_hand_keyframe,
-        }
 
     def _on_particle_changed(self):
         self.display.render_viewport()
         self._notify_project_modified()
 
-    def _open_layer_effect_list(self, clip, layer):
-        window = tk.Toplevel(self)
-        window.title("Layer Effects")
-        window.geometry("360x340")
-        window.minsize(320, 220)
-        window.transient(self.winfo_toplevel())
-        window.configure(bg=BG)
-        container = tk.Frame(
-            window,
-            bg=PANEL,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-            padx=16,
-            pady=14,
-        )
-        container.pack(fill="both", expand=True, padx=10, pady=10)
-        tk.Label(
-            container,
-            text="EFFECTS FOR {}".format(clip.name.upper()),
-            bg=PANEL,
-            fg=ACCENT,
-            font=(FONT, 9, "bold"),
-            anchor="w",
-        ).pack(fill="x", pady=(0, 10))
-        flat_button(
-            container,
-            "Hue / Saturation / Value",
-            lambda: self._open_hue_saturation(layer),
-        ).pack(fill="x", pady=3)
-        particle_clips = [
-            item
-            for item in layer.clips
-            if item.media_type == "particles"
-        ]
-        if particle_clips:
-            tk.Label(
-                container,
-                text="PARTICLE EMITTERS",
-                bg=PANEL,
-                fg=TEXT_DIM,
-                font=(FONT, 8, "bold"),
-                anchor="w",
-            ).pack(fill="x", pady=(10, 4))
-            for particle_clip in particle_clips:
-                flat_button(
-                    container,
-                    particle_clip.name,
-                    lambda item=particle_clip: self._open_particle_clip_editor(
-                        item,
-                        layer,
-                    ),
-                ).pack(fill="x", pady=2)
-        flat_button(
-            container,
-            "Add Particle Emitter",
-            lambda: self._add_particle_emitter_for_layer(layer),
-            accent=True,
-        ).pack(fill="x", pady=(12, 0))
-
-    def _add_particle_emitter_for_layer(self, layer):
-        clip = self.timeline.create_particle_clip(
-            layer,
-            self.timeline.current_time,
-        )
-        if clip is not None:
-            self._open_particle_clip_editor(clip, layer)
-
-    def _open_hue_saturation(self, layer=None):
-        layer = layer or self.timeline.selected_layer
+    def _open_hue_saturation(self):
+        layer = self.timeline.selected_layer
         if layer is None:
             if self.on_status is not None:
                 self.on_status("Select a layer to edit its color.")
-            return
-        existing_window = self.hsv_windows.get(layer)
-        if existing_window is not None and existing_window.winfo_exists():
-            existing_window.lift()
-            existing_window.focus_force()
-            self._set_active_hand_effect_target(
-                self._hsv_hand_targets[layer]
-            )
             return
 
         window = tk.Toplevel(self)
@@ -770,6 +573,10 @@ class Workspace(tk.Frame):
         window.geometry("480x500")
         window.minsize(400, 450)
         window.transient(self.winfo_toplevel())
+        window.protocol(
+            "WM_DELETE_WINDOW",
+            window.destroy,
+        )
         window.configure(bg=BG)
 
         container = tk.Frame(
@@ -828,18 +635,6 @@ class Workspace(tk.Frame):
         }
         syncing_controls = [False]
         hsv_properties = tuple(control_settings)
-        active_hand_attribute = [None]
-
-        def activate_hand_attribute(event, attribute):
-            if event.widget is not controls[attribute]["widget"]:
-                return
-            active_hand_attribute[0] = attribute
-            for name, control in controls.items():
-                control["widget"].configure(
-                    troughcolor=(
-                        ACCENT if name == attribute else PANEL_LIGHT
-                    )
-                )
 
         def property_value(attribute, time):
             return layer.evaluate_property(
@@ -904,13 +699,6 @@ class Workspace(tk.Frame):
             title_row.pack(fill="x")
             tk.Label(
                 title_row,
-                text="●",
-                bg=PANEL,
-                fg=LAYER_KEYFRAME_COLORS[attribute],
-                font=(FONT, 8, "bold"),
-            ).pack(side="left", padx=(0, 5))
-            tk.Label(
-                title_row,
                 text=label,
                 bg=PANEL,
                 fg=TEXT_DIM,
@@ -962,30 +750,6 @@ class Workspace(tk.Frame):
                 bd=0,
             )
             scale.pack(fill="x")
-            scale.bind(
-                "<Button-1>",
-                lambda event, name=attribute: activate_hand_attribute(
-                    event,
-                    name,
-                ),
-                add="+",
-            )
-            scale.bind(
-                "<FocusIn>",
-                lambda event, name=attribute: activate_hand_attribute(
-                    event,
-                    name,
-                ),
-                add="+",
-            )
-
-            def set_hand_raw(raw_value, control_variable=variable):
-                syncing_controls[0] = True
-                try:
-                    control_variable.set(raw_value)
-                finally:
-                    syncing_controls[0] = False
-                update(raw_value)
 
             def finish_control_edit(event):
                 if event.widget == scale:
@@ -1004,10 +768,6 @@ class Workspace(tk.Frame):
                 "label": value_label,
                 "scale": display_scale,
                 "formatter": formatter,
-                "minimum": minimum,
-                "maximum": maximum,
-                "set_hand_raw": set_hand_raw,
-                "widget": scale,
             }
 
         for attribute, settings in control_settings.items():
@@ -1199,7 +959,7 @@ class Workspace(tk.Frame):
             except tk.TclError:
                 return
             if layer not in self.timeline.layers:
-                close_window()
+                window.destroy()
                 return
             current_time = self.timeline.current_time
             if current_time != last_playhead_time[0]:
@@ -1211,80 +971,9 @@ class Workspace(tk.Frame):
         flat_button(
             button_row,
             "Done",
-            lambda: close_window(),
+            window.destroy,
             accent=True,
         ).pack(side="right")
-
-        def set_hand_normalized_value(attribute, normalized_value):
-            control = controls[attribute]
-            raw_value = control["minimum"] + (
-                control["maximum"] - control["minimum"]
-            ) * normalized_value
-            value = raw_value / control["scale"]
-            current_value = property_value(
-                attribute,
-                self.timeline.current_time,
-            )
-            if math.isclose(current_value, value, abs_tol=1e-9):
-                return False
-            control["set_hand_raw"](raw_value)
-            return True
-
-        def rotate_hand_value(attribute, rotation_delta):
-            control = controls[attribute]
-            current_value = property_value(
-                attribute,
-                self.timeline.current_time,
-            )
-            raw_value = current_value * control["scale"]
-            raw_value += (
-                rotation_delta
-                * (control["maximum"] - control["minimum"])
-                / 360.0
-            )
-            raw_value = max(
-                control["minimum"],
-                min(control["maximum"], raw_value),
-            )
-            return set_hand_normalized_value(
-                attribute,
-                (raw_value - control["minimum"])
-                / (control["maximum"] - control["minimum"]),
-            )
-
-        def toggle_hand_keyframe(attribute):
-            current_time = self.timeline.current_time
-            if not layer.remove_keyframe(attribute, current_time):
-                set_property_keyframe(
-                    attribute,
-                    current_time,
-                    property_value(attribute, current_time),
-                )
-            sync_controls()
-            self.display.set_viewport_time(current_time)
-            self._notify_project_modified()
-            self.timeline._notify_timeline_changed()
-
-        hand_target = {
-            "owner": window,
-            "get_active_property": lambda: active_hand_attribute[0],
-            "set_normalized_value": set_hand_normalized_value,
-            "rotate_value": rotate_hand_value,
-            "toggle_keyframe": toggle_hand_keyframe,
-        }
-        self.hsv_windows[layer] = window
-        self._hsv_hand_targets[layer] = hand_target
-
-        def close_window():
-            if self.hsv_windows.get(layer) is window:
-                del self.hsv_windows[layer]
-                self._hsv_hand_targets.pop(layer, None)
-            if self._active_hand_effect_target is hand_target:
-                self._set_active_hand_effect_target(None)
-            window.destroy()
-
-        window.protocol("WM_DELETE_WINDOW", close_window)
-        self._set_active_hand_effect_target(hand_target)
 
     def _open_scene_separation(self):
         selected_clip = self.timeline.selected_clip

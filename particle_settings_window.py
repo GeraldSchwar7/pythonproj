@@ -5,7 +5,6 @@ from tkinter import filedialog, messagebox
 from PIL import Image
 
 from settings import (
-    ACCENT,
     BG,
     BORDER,
     PANEL,
@@ -15,7 +14,6 @@ from settings import (
     FONT,
     flat_button,
 )
-from timeline_panel import PARTICLE_KEYFRAME_COLORS
 
 
 PARTICLE_CONTROLS = (
@@ -50,7 +48,6 @@ class ParticleSettingsWindow(tk.Toplevel):
         self._changed = False
         self.controls = {}
         self.transform_key_buttons = {}
-        self.active_hand_property = None
 
         self.title("Particle Emitter")
         self.geometry("460x650")
@@ -212,13 +209,6 @@ class ParticleSettingsWindow(tk.Toplevel):
         title_row.pack(fill="x")
         tk.Label(
             title_row,
-            text="●",
-            bg=PANEL,
-            fg=PARTICLE_KEYFRAME_COLORS[property_name],
-            font=(FONT, 8, "bold"),
-        ).pack(side="left", padx=(0, 5))
-        tk.Label(
-            title_row,
             text=label,
             bg=PANEL,
             fg=TEXT,
@@ -257,74 +247,12 @@ class ParticleSettingsWindow(tk.Toplevel):
             ),
         )
         scale.pack(fill="x")
-        scale.bind(
-            "<Button-1>",
-            lambda event, name=property_name: self._activate_hand_property(
-                name,
-                event,
-            ),
-            add="+",
-        )
-        scale.bind(
-            "<FocusIn>",
-            lambda event, name=property_name: self._activate_hand_property(
-                name,
-                event,
-            ),
-            add="+",
-        )
         self.controls[property_name] = (
             scale,
             value_label,
             key_button,
             formatter,
         )
-
-    def _activate_hand_property(self, property_name, event):
-        scale = self.controls[property_name][0]
-        if event.widget is not scale:
-            return
-        self.active_hand_property = property_name
-        for name, control in self.controls.items():
-            control[0].configure(
-                troughcolor=ACCENT if name == property_name else PANEL_LIGHT
-            )
-
-    def set_hand_normalized_value(self, property_name, normalized_value):
-        scale = self.controls[property_name][0]
-        minimum = float(scale.cget("from"))
-        maximum = float(scale.cget("to"))
-        value = minimum + (maximum - minimum) * normalized_value
-        current_value = self.clip.evaluate_property(
-            property_name,
-            self.get_current_time(),
-            getattr(self.clip, property_name),
-        )
-        if math.isclose(current_value, value, abs_tol=1e-9):
-            return False
-        self._set_value(property_name, value)
-        return True
-
-    def rotate_hand_value(self, property_name, rotation_delta):
-        scale = self.controls[property_name][0]
-        minimum = float(scale.cget("from"))
-        maximum = float(scale.cget("to"))
-        current_value = self.clip.evaluate_property(
-            property_name,
-            self.get_current_time(),
-            getattr(self.clip, property_name),
-        )
-        next_value = current_value + (
-            rotation_delta * (maximum - minimum) / 360.0
-        )
-        next_value = max(minimum, min(maximum, next_value))
-        return self.set_hand_normalized_value(
-            property_name,
-            (next_value - minimum) / (maximum - minimum),
-        )
-
-    def toggle_hand_keyframe(self, property_name):
-        self._toggle_keyframe(property_name)
 
     def _set_value(self, property_name, value):
         if self._syncing:
