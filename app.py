@@ -1669,15 +1669,29 @@ class CameraViewerApp:
         )
         pinch_state = self.hand_tracker.update_pinch(frame, self.normal_hand)
 
-        tool_gesture = (
-            detected_tool
-            if detected_tool == "Select"
-            else (
+        # Select and Paste must be allowed to complete even when their
+        # hand poses overlap the normal pinch detector.  In particular,
+        # the Paste OK sign intentionally touches thumb and index.
+        gesture_has_pinch_priority = detected_tool in ("Select", "Paste")
+
+        if gesture_has_pinch_priority:
+            tool_gesture = detected_tool
+        else:
+            tool_gesture = (
                 None
                 if pinch_state["pinching"] or pinch_state["dragging"]
                 else detected_tool
             )
-        )
+
+        # Suppress the cursor click/drag immediately while the OK-sign
+        # Paste gesture is visible.  Waiting for the two-second hold to
+        # finish would allow the first pinch frame to click the UI.
+        if detected_tool == "Paste":
+            pinch_state = self.hand_tracker.cancel_pinch()
+            if self.hand_mouse.is_mouse_down:
+                self.hand_mouse.mouse_up()
+            self.pinch_drag_allowed = False
+
         tool_state = self.gesture_controller.update_tool_gesture(
             tool_gesture
         )
