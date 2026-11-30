@@ -1284,6 +1284,25 @@ class Workspace(tk.Frame):
         window.protocol("WM_DELETE_WINDOW", close_window)
         self._set_active_hand_effect_target(hand_target)
 
+    @staticmethod
+    def _capture_scene_separation_layer_state(layer):
+        if layer is None:
+            return None
+
+        return {
+            "x": layer.x,
+            "y": layer.y,
+            "scale": layer.scale,
+            "opacity": layer.opacity,
+            "hue_shift": layer.hue_shift,
+            "saturation": layer.saturation,
+            "value": layer.value,
+            "keyframe_tracks": {
+                name: track.to_dict()
+                for name, track in layer.keyframe_tracks.items()
+            },
+        }
+
     def _open_scene_separation(self):
         selected_clip = self.timeline.selected_clip
         if selected_clip is None:
@@ -1295,6 +1314,9 @@ class Workspace(tk.Frame):
             if selected_layer is not None
             else "Layer"
         )
+        source_layer_state = self._capture_scene_separation_layer_state(
+            selected_layer
+        )
 
         window = SceneSeparationWindow(
             self,
@@ -1304,6 +1326,7 @@ class Workspace(tk.Frame):
             on_add_layers=lambda layers: self._add_scene_separation_layers(
                 selected_clip,
                 layers,
+                source_layer_state,
             ),
         )
         self.scene_separation_windows.append(window)
@@ -1315,13 +1338,34 @@ class Workspace(tk.Frame):
 
         window.protocol("WM_DELETE_WINDOW", close_scene_separation)
 
-    def _add_scene_separation_layers(self, source_clip, exported_layers):
+    def _add_scene_separation_layers(
+        self,
+        source_clip,
+        exported_layers,
+        source_layer_state=None,
+    ):
         for layer_name, image_path in exported_layers:
             layer = Layer(layer_name)
+
+            if source_layer_state is not None:
+                layer.x = source_layer_state["x"]
+                layer.y = source_layer_state["y"]
+                layer.scale = source_layer_state["scale"]
+                layer.opacity = source_layer_state["opacity"]
+                layer.hue_shift = source_layer_state["hue_shift"]
+                layer.saturation = source_layer_state["saturation"]
+                layer.value = source_layer_state["value"]
+                layer.keyframe_tracks = {
+                    name: KeyframeTrack.from_dict(track_data)
+                    for name, track_data
+                    in source_layer_state["keyframe_tracks"].items()
+                }
+
             segment_clip = MediaClip(
                 image_path,
                 start_time=source_clip.start_time,
                 duration=source_clip.duration,
+                source_start_time=getattr(source_clip, "source_start_time", 0.0),
             )
             layer.add_clip(segment_clip)
             self.timeline.layers.insert(0, layer)
