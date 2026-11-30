@@ -149,6 +149,15 @@ class GestureController:
             and fingers["pinky"]
         )
 
+    # ========================================================
+    # PASTE: OK SIGN
+    # ========================================================
+
+    def is_paste_sign(self, landmarks):
+        # Paste uses the OK-hand pose shown in the Toolbox:
+        # thumb + index touching, with the other three fingers extended.
+        return self.is_ok_sign(landmarks)
+
     # SELECT: ASL Y
     def is_asl_y(self, landmarks):
         if landmarks is None:
@@ -394,6 +403,11 @@ class GestureController:
             landmarks
         ):
             return "Resize"
+
+        if self.is_paste_sign(
+            landmarks
+        ):
+            return "Paste"
 
         if self.is_copy_sign(
             landmarks

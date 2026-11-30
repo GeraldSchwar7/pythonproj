@@ -27,6 +27,7 @@ class HandTracker:
         click_debounce=0.06,
         click_hold_duration=2.0,
         swap_handedness=False,
+        handedness="Left",
     ):
 
         # ----------------------------------------------------
@@ -60,6 +61,7 @@ class HandTracker:
 
         self.tracking_width = tracking_width
         self.swap_handedness = bool(swap_handedness)
+        self.handedness = self._normalize_handedness(handedness)
 
         # ----------------------------------------------------
         # MediaPipe configuration
@@ -121,6 +123,24 @@ class HandTracker:
 
         # 30 FPS hand detection is plenty for now.
         self.tracking_interval = 1 / 30
+
+
+    @staticmethod
+    def _normalize_handedness(handedness):
+        value = str(handedness).strip().title()
+        if value not in ("Left", "Right"):
+            raise ValueError("Handedness must be 'Left' or 'Right'.")
+        return value
+
+    def set_handedness(self, handedness):
+        handedness = self._normalize_handedness(handedness)
+        if handedness == self.handedness:
+            return
+        self.handedness = handedness
+        self.cancel_pinch()
+
+    def _requested_handedness(self, handedness):
+        return self.handedness if handedness is None else self._normalize_handedness(handedness)
 
     def set_pinch_sensitivity(self, value):
         self.pinch_sensitivity = max(0.6, min(1.4, float(value)))
@@ -229,7 +249,7 @@ class HandTracker:
             ) > 0
         )
 
-    def _hand_index(self, handedness):
+    def _hand_index(self, handedness=None):
         if not self.hand_detected():
             return None
 
@@ -237,7 +257,7 @@ class HandTracker:
         if handedness_results is None:
             return None
 
-        requested = handedness.casefold()
+        requested = self._requested_handedness(handedness).casefold()
         if getattr(self, "swap_handedness", False):
             requested = {
                 "left": "right",
@@ -264,7 +284,7 @@ class HandTracker:
         self,
         frame,
         landmark_id,
-        handedness="Left",
+        handedness=None,
     ):
 
         hand_index = self._hand_index(handedness)
@@ -301,7 +321,7 @@ class HandTracker:
     # ========================================================
     # GET LANDMARKS
     # ========================================================
-    def get_landmarks(self, frame, handedness="Left"):
+    def get_landmarks(self, frame, handedness=None):
 
         hand_index = self._hand_index(handedness)
         if hand_index is None:
@@ -334,7 +354,7 @@ class HandTracker:
     # INDEX FINGER
     # ========================================================
 
-    def get_index_finger(self, frame, handedness="Left"):
+    def get_index_finger(self, frame, handedness=None):
 
         return self.get_landmark(
             frame,
@@ -342,7 +362,7 @@ class HandTracker:
             handedness,
         )
 
-    def get_palm_center(self, frame, handedness="Left"):
+    def get_palm_center(self, frame, handedness=None):
         palm_landmarks = (0, 5, 9, 13, 17)
         points = [
             self.get_landmark(frame, landmark_id, handedness)
@@ -361,7 +381,7 @@ class HandTracker:
     # THUMB
     # ========================================================
 
-    def get_thumb(self, frame, handedness="Left"):
+    def get_thumb(self, frame, handedness=None):
 
         return self.get_landmark(
             frame,
@@ -373,7 +393,7 @@ class HandTracker:
     # MIDDLE FINGER
     # ========================================================
 
-    def get_middle_finger(self, frame, handedness="Left"):
+    def get_middle_finger(self, frame, handedness=None):
 
         return self.get_landmark(
             frame,
@@ -390,7 +410,7 @@ class HandTracker:
         frame,
         landmark1,
         landmark2,
-        handedness="Left",
+        handedness=None,
     ):
 
         point1 = self.get_landmark(
@@ -419,7 +439,7 @@ class HandTracker:
             y2 - y1
         )
 
-    def detect_pinch(self, frame, handedness="Left"):
+    def detect_pinch(self, frame, handedness=None):
         state = self.update_pinch(frame, handedness)
         return state["pressed"]
 
@@ -442,7 +462,7 @@ class HandTracker:
         self._reset_pinch_state()
         return state
 
-    def update_pinch(self, frame, handedness="Left"):
+    def update_pinch(self, frame, handedness=None):
         distance = self.get_distance(frame, 4, 8, handedness)
         palm_size = self.get_distance(frame, 0, 9, handedness)
         try:

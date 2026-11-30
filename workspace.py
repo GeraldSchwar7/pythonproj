@@ -765,8 +765,8 @@ class Workspace(tk.Frame):
 
         window = tk.Toplevel(self)
         window.title("Hue / Saturation / Value")
-        window.geometry("480x500")
-        window.minsize(400, 450)
+        window.geometry("620x650")
+        window.minsize(520, 560)
         window.transient(self.winfo_toplevel())
         window.configure(bg=BG)
 

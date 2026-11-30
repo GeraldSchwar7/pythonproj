@@ -100,8 +100,14 @@ class CameraViewerApp:
 
         self.camera_manager = CameraManager()
 
-        self.hand_tracker = HandTracker(swap_handedness=True)
-        self.secondary_tracker = SecondaryTracker(swap_handedness=True)
+        self.hand_tracker = HandTracker(
+            swap_handedness=True,
+            handedness=self.normal_hand,
+        )
+        self.secondary_tracker = SecondaryTracker(
+            swap_handedness=True,
+            handedness=self.effect_hand,
+        )
 
         self.gesture_controller = GestureController()
 
@@ -289,7 +295,9 @@ class CameraViewerApp:
             self.effect_hand,
             self.normal_hand,
         )
-        self.workspace.timeline.set_hand_roles(
+        self.hand_tracker.set_handedness(self.normal_hand)
+        self.secondary_tracker.set_handedness(self.effect_hand)
+        self.workspace.layer_effects.set_hand_roles(
             self.normal_hand,
             self.effect_hand,
         )

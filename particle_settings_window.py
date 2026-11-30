@@ -53,8 +53,8 @@ class ParticleSettingsWindow(tk.Toplevel):
         self.active_hand_property = None
 
         self.title("Particle Emitter")
-        self.geometry("460x650")
-        self.minsize(420, 500)
+        self.geometry("620x780")
+        self.minsize(520, 620)
         self.transient(parent.winfo_toplevel())
         self.configure(bg=BG)
         self.protocol("WM_DELETE_WINDOW", self.close)
