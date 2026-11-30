@@ -65,8 +65,12 @@ class SecondaryTracker:
         return value
 
     def set_handedness(self, handedness):
-        self.handedness = self._normalize_handedness(handedness)
+        handedness = self._normalize_handedness(handedness)
+        if handedness == self.handedness:
+            return
+        self.handedness = handedness
         self.results = None
+        self.last_process_time = 0.0
 
     def set_active(self, active):
         active = bool(active)
