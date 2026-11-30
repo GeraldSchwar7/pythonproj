@@ -600,6 +600,60 @@ class TimelinePanel(tk.Frame):
         self.redraw()
         self._notify_timeline_changed()
 
+    @staticmethod
+    def _clone_clip(clip):
+        """Clone a clip without sharing mutable particle animation state."""
+        if getattr(clip, "media_type", None) == "particles":
+            return ParticleClip.from_dict(clip.to_dict())
+        return copy.copy(clip)
+
+    @staticmethod
+    def _shift_particle_keyframes(clip, time_delta):
+        """Shift every particle keyframe by a timeline delta."""
+        if getattr(clip, "media_type", None) != "particles" or not time_delta:
+            return
+        shifted_tracks = {}
+        for name, track in clip.keyframe_tracks.items():
+            shifted = KeyframeTrack()
+            for keyframe in track.keyframes:
+                new_time = keyframe["time"] + time_delta
+                if new_time < 0.0:
+                    continue
+                shifted.set_keyframe(
+                    new_time,
+                    keyframe["value"],
+                    keyframe["interpolation"],
+                )
+            if shifted.keyframes:
+                shifted_tracks[name] = shifted
+        clip.keyframe_tracks = shifted_tracks
+
+    @staticmethod
+    def _partition_particle_keyframes(left_clip, right_clip, split_time):
+        """Keep particle animation keys on the side of the split they belong to."""
+        if getattr(left_clip, "media_type", None) != "particles":
+            return
+        source_tracks = {
+            name: track.to_dict()
+            for name, track in left_clip.keyframe_tracks.items()
+        }
+        left_clip.keyframe_tracks = {}
+        right_clip.keyframe_tracks = {}
+        for name, track_data in source_tracks.items():
+            left_track = KeyframeTrack()
+            right_track = KeyframeTrack()
+            for keyframe in track_data.get("keyframes", []):
+                target = left_track if keyframe["time"] < split_time else right_track
+                target.set_keyframe(
+                    keyframe["time"],
+                    keyframe["value"],
+                    keyframe["interpolation"],
+                )
+            if left_track.keyframes:
+                left_clip.keyframe_tracks[name] = left_track
+            if right_track.keyframes:
+                right_clip.keyframe_tracks[name] = right_track
+
     def duplicate_clip(self, clip, start_time=None):
         if clip is None:
             return None
@@ -611,10 +665,14 @@ class TimelinePanel(tk.Frame):
         if layer is None:
             return None
 
-        duplicate = copy.copy(clip)
+        duplicate = self._clone_clip(clip)
+        original_start = float(clip.start_time)
         duplicate.start_time = max(
             0.0,
             clip.end_time if start_time is None else float(start_time)
+        )
+        self._shift_particle_keyframes(
+            duplicate, duplicate.start_time - original_start
         )
         layer.add_clip(duplicate)
         self._select_clip(layer, duplicate)
@@ -649,13 +707,14 @@ class TimelinePanel(tk.Frame):
 
         original_end = clip.end_time
         source_start_time = getattr(clip, "source_start_time", 0.0)
-        right_clip = copy.copy(clip)
+        right_clip = self._clone_clip(clip)
         right_clip.start_time = split_time
         right_clip.duration = right_duration
         right_clip.source_start_time = (
             source_start_time + left_duration
         )
         clip.duration = left_duration
+        self._partition_particle_keyframes(clip, right_clip, split_time)
 
         layer.clips.insert(layer.clips.index(clip) + 1, right_clip)
         self._select_clip(layer, right_clip)
@@ -673,7 +732,7 @@ class TimelinePanel(tk.Frame):
         ):
             return None
 
-        self.clipboard_clip = copy.copy(clip)
+        self.clipboard_clip = self._clone_clip(clip)
         if self.on_status is not None:
             self.on_status(f"{clip.name} has been copied")
         return self.clipboard_clip
@@ -690,10 +749,14 @@ class TimelinePanel(tk.Frame):
                 self.on_status("Click inside a timeline track to paste")
             return None
 
-        pasted_clip = copy.copy(self.clipboard_clip)
+        pasted_clip = self._clone_clip(self.clipboard_clip)
+        original_start = float(pasted_clip.start_time)
         pasted_clip.start_time = max(
             0.0,
             float(timeline_x) / self.pixels_per_second
+        )
+        self._shift_particle_keyframes(
+            pasted_clip, pasted_clip.start_time - original_start
         )
         layer = self.layers[layer_index]
         layer.add_clip(pasted_clip)
@@ -744,17 +807,13 @@ class TimelinePanel(tk.Frame):
         layer, clip = self._find_clip_at_position(timeline_x, timeline_y)
         if clip is not None:
             self._select_clip(layer, clip)
-            if (
-                clip.media_type != "particles"
-                and self.on_layer_effects_edit is not None
-            ):
+            if self.on_layer_effects_edit is not None:
                 self.on_layer_effects_edit(clip, layer)
                 return "break"
+
+            # Fallback for integrations that do not provide the effects chooser.
             edit_callback = getattr(self, "on_particle_clip_edit", None)
-            if (
-                clip.media_type == "particles"
-                and edit_callback is not None
-            ):
+            if clip.media_type == "particles" and edit_callback is not None:
                 edit_callback(clip, layer)
                 return "break"
         self._rename_layer_from_canvas(event)
@@ -869,6 +928,73 @@ class TimelinePanel(tk.Frame):
                 for name, track_data in snapshot.items()
             }
 
+    def _minimum_clip_move_delta(self):
+        """Return the earliest safe drag delta without collapsing keyframes at t=0."""
+        clip = self.dragged_clip
+        source_layer = self.drag_original_layer
+        if clip is None or source_layer is None:
+            return -float(self.drag_original_start_time or 0.0)
+
+        times = []
+        if clip.media_type == "particles":
+            for track_data in (self.drag_clip_keyframe_snapshot or {}).values():
+                times.extend(
+                    keyframe["time"]
+                    for keyframe in track_data.get("keyframes", [])
+                )
+        else:
+            original_start = float(self.drag_original_start_time)
+            original_end = original_start + clip.duration
+            source_snapshot = (self.drag_layer_keyframe_snapshots or {}).get(
+                source_layer, {}
+            )
+            for track_data in source_snapshot.values():
+                times.extend(
+                    keyframe["time"]
+                    for keyframe in track_data.get("keyframes", [])
+                    if original_start <= keyframe["time"] <= original_end
+                )
+
+        earliest = min(times) if times else float(self.drag_original_start_time)
+        return -min(float(self.drag_original_start_time), earliest)
+
+    @staticmethod
+    def _track_has_collision(track, moving_keyframes, time_delta):
+        if track is None:
+            return False
+        existing_times = {keyframe["time"] for keyframe in track.keyframes}
+        return any(
+            (keyframe["time"] + time_delta) in existing_times
+            for keyframe in moving_keyframes
+        )
+
+    def _clip_move_has_destination_collision(self, target_layer, time_delta):
+        clip = self.dragged_clip
+        source_layer = self.drag_original_layer
+        if (
+            clip is None
+            or source_layer is None
+            or target_layer is source_layer
+            or clip.media_type == "particles"
+        ):
+            return False
+        original_start = float(self.drag_original_start_time)
+        original_end = original_start + clip.duration
+        source_snapshot = (self.drag_layer_keyframe_snapshots or {}).get(
+            source_layer, {}
+        )
+        for name, track_data in source_snapshot.items():
+            moving = [
+                keyframe
+                for keyframe in track_data.get("keyframes", [])
+                if original_start <= keyframe["time"] <= original_end
+            ]
+            if moving and self._track_has_collision(
+                target_layer.keyframe_tracks.get(name), moving, time_delta
+            ):
+                return True
+        return False
+
     def _apply_clip_move_keyframes(self, target_layer, time_delta):
         """Move animation with the dragged clip using the drag-start snapshot."""
         clip = self.dragged_clip
@@ -886,7 +1012,7 @@ class TimelinePanel(tk.Frame):
                 shifted = KeyframeTrack()
                 for keyframe in track_data.get("keyframes", []):
                     shifted.set_keyframe(
-                        max(0.0, keyframe["time"] + time_delta),
+                        keyframe["time"] + time_delta,
                         keyframe["value"],
                         keyframe["interpolation"],
                     )
@@ -918,12 +1044,31 @@ class TimelinePanel(tk.Frame):
                     source_layer.keyframe_tracks.pop(name, None)
 
             # Add them at the shifted times on whichever layer owns the clip now.
+            target_track = target_layer.keyframe_tracks.get(name)
+            if target_layer is not source_layer and self._track_has_collision(
+                target_track, moving, time_delta
+            ):
+                # Preserve destination animation instead of silently overwriting it.
+                # Restore this property's source track because this move cannot
+                # transfer its animation safely to the requested layer.
+                source_data = source_snapshot.get(name)
+                if source_data is not None:
+                    source_layer.keyframe_tracks[name] = KeyframeTrack.from_dict(
+                        source_data
+                    )
+                if self.on_status is not None:
+                    self.on_status(
+                        "Move blocked for {} keyframes: destination already has "
+                        "a keyframe at the target time".format(name)
+                    )
+                continue
+
             target_track = target_layer.keyframe_tracks.setdefault(
                 name, KeyframeTrack()
             )
             for keyframe in moving:
                 target_track.set_keyframe(
-                    max(0.0, keyframe["time"] + time_delta),
+                    keyframe["time"] + time_delta,
                     keyframe["value"],
                     keyframe["interpolation"],
                 )
@@ -1134,11 +1279,28 @@ class TimelinePanel(tk.Frame):
 
         snap_interval = 0.25
         new_start_time = round(new_start_time / snap_interval) * snap_interval
+        minimum_delta = self._minimum_clip_move_delta()
+        minimum_start = self.drag_original_start_time + minimum_delta
+        new_start_time = max(minimum_start, new_start_time)
 
+        time_delta = new_start_time - self.drag_original_start_time
         target_layer = self.dragged_clip_layer
         target_layer_index = int((timeline_y - self.RULER_HEIGHT) // self.TRACK_HEIGHT)
         if 0 <= target_layer_index < len(self.layers):
-            target_layer = self.layers[target_layer_index]
+            requested_layer = self.layers[target_layer_index]
+            if (
+                requested_layer is not self.dragged_clip_layer
+                and self._clip_move_has_destination_collision(
+                    requested_layer, time_delta
+                )
+            ):
+                requested_layer = self.dragged_clip_layer
+                if self.on_status is not None:
+                    self.on_status(
+                        "Move kept on the original layer because destination "
+                        "keyframes would be overwritten"
+                    )
+            target_layer = requested_layer
             if target_layer is not self.dragged_clip_layer:
                 self.dragged_clip_layer.remove_clip(self.dragged_clip)
                 target_layer.add_clip(self.dragged_clip)
@@ -1147,7 +1309,6 @@ class TimelinePanel(tk.Frame):
                 self.select_layer(target_layer)
 
         self.dragged_clip.start_time = new_start_time
-        time_delta = new_start_time - self.drag_original_start_time
         self._apply_clip_move_keyframes(target_layer, time_delta)
 
         if self.dragged_clip.end_time > self.timeline_duration:

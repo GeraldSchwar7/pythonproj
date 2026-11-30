@@ -1545,6 +1545,7 @@ class CameraViewerApp:
                     self.secondary_tracker.process_effect_hand(
                         frame,
                         self.effect_hand,
+                        shared_results=self.hand_tracker.results,
                     )
                 )
                 smoothed_effect_hand_landmarks = self.right_hand_smoother.update(

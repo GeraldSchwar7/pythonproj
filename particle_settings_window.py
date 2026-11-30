@@ -193,7 +193,18 @@ class ParticleSettingsWindow(tk.Toplevel):
         flat_button(container, "Done", self.close, accent=True).pack(
             anchor="e"
         )
+        # Clear the selected secondary-hand property when the user clicks
+        # anywhere in this editor other than one of its value sliders.
+        self.bind("<Button-1>", self._handle_hand_property_click_away, add="+")
         self.refresh()
+
+    def _handle_hand_property_click_away(self, event):
+        slider_widgets = {control[0] for control in self.controls.values()}
+        if event.widget in slider_widgets:
+            return
+        self.active_hand_property = None
+        for control in self.controls.values():
+            control[0].configure(troughcolor=PANEL_LIGHT)
 
     def _add_control(
         self,

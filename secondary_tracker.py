@@ -136,12 +136,18 @@ class SecondaryTracker:
             for index, landmark in enumerate(self.results.hand_landmarks[hand_index])
         }
 
-    def process_effect_hand(self, frame, handedness=None):
+    def process_effect_hand(self, frame, handedness=None, shared_results=None):
         if handedness is not None:
             self.set_handedness(handedness)
         if not self.active:
             return None
-        self.process(frame)
+
+        if shared_results is not None:
+            # Reuse the primary two-hand MediaPipe pass. This keeps the tracker
+            # role independent while avoiding a second native inference pass.
+            self.results = shared_results
+        else:
+            self.process(frame)
         return self.get_landmarks(frame)
 
     def close(self):

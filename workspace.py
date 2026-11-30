@@ -684,10 +684,11 @@ class Workspace(tk.Frame):
     def _open_layer_effect_list(self, clip, layer):
         window = tk.Toplevel(self)
         window.title("Layer Effects")
-        window.geometry("360x340")
-        window.minsize(320, 220)
+        window.geometry("380x360")
+        window.minsize(340, 240)
         window.transient(self.winfo_toplevel())
         window.configure(bg=BG)
+
         container = tk.Frame(
             window,
             bg=PANEL,
@@ -697,48 +698,78 @@ class Workspace(tk.Frame):
             pady=14,
         )
         container.pack(fill="both", expand=True, padx=10, pady=10)
+
         tk.Label(
             container,
-            text="EFFECTS FOR {}".format(clip.name.upper()),
+            text="EDIT {}".format(clip.name.upper()),
             bg=PANEL,
             fg=ACCENT,
             font=(FONT, 9, "bold"),
             anchor="w",
         ).pack(fill="x", pady=(0, 10))
+
+        tk.Label(
+            container,
+            text="LAYER EFFECTS",
+            bg=PANEL,
+            fg=TEXT_DIM,
+            font=(FONT, 8, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 4))
+
         flat_button(
             container,
             "Hue / Saturation / Value",
             lambda: self._open_hue_saturation(layer),
         ).pack(fill="x", pady=3)
-        particle_clips = [
-            item
-            for item in layer.clips
-            if item.media_type == "particles"
-        ]
-        if particle_clips:
+
+        if clip.media_type == "particles":
             tk.Label(
                 container,
-                text="PARTICLE EMITTERS",
+                text="PARTICLE EMITTER",
                 bg=PANEL,
                 fg=TEXT_DIM,
                 font=(FONT, 8, "bold"),
                 anchor="w",
-            ).pack(fill="x", pady=(10, 4))
-            for particle_clip in particle_clips:
-                flat_button(
+            ).pack(fill="x", pady=(12, 4))
+
+            flat_button(
+                container,
+                "Edit Particle Values",
+                lambda: self._open_particle_clip_editor(clip, layer),
+                accent=True,
+            ).pack(fill="x", pady=3)
+        else:
+            particle_clips = [
+                item
+                for item in layer.clips
+                if item.media_type == "particles"
+            ]
+            if particle_clips:
+                tk.Label(
                     container,
-                    particle_clip.name,
-                    lambda item=particle_clip: self._open_particle_clip_editor(
-                        item,
-                        layer,
-                    ),
-                ).pack(fill="x", pady=2)
-        flat_button(
-            container,
-            "Add Particle Emitter",
-            lambda: self._add_particle_emitter_for_layer(layer),
-            accent=True,
-        ).pack(fill="x", pady=(12, 0))
+                    text="PARTICLE EMITTERS",
+                    bg=PANEL,
+                    fg=TEXT_DIM,
+                    font=(FONT, 8, "bold"),
+                    anchor="w",
+                ).pack(fill="x", pady=(12, 4))
+                for particle_clip in particle_clips:
+                    flat_button(
+                        container,
+                        particle_clip.name,
+                        lambda item=particle_clip: self._open_particle_clip_editor(
+                            item,
+                            layer,
+                        ),
+                    ).pack(fill="x", pady=2)
+
+            flat_button(
+                container,
+                "Add Particle Emitter",
+                lambda: self._add_particle_emitter_for_layer(layer),
+                accent=True,
+            ).pack(fill="x", pady=(12, 0))
 
     def _add_particle_emitter_for_layer(self, layer):
         clip = self.timeline.create_particle_clip(
@@ -838,6 +869,22 @@ class Workspace(tk.Frame):
                         ACCENT if name == attribute else PANEL_LIGHT
                     )
                 )
+
+        def clear_hand_attribute(event=None):
+            if event is not None:
+                slider_widgets = {
+                    control["widget"]
+                    for control in controls.values()
+                }
+                if event.widget in slider_widgets:
+                    return
+            active_hand_attribute[0] = None
+            for control in controls.values():
+                control["widget"].configure(troughcolor=PANEL_LIGHT)
+
+        # A slider stays selected for secondary-hand control until the user
+        # clicks another slider or clicks anywhere else in this popup.
+        window.bind("<Button-1>", clear_hand_attribute, add="+")
 
         def property_value(attribute, time):
             return layer.evaluate_property(
@@ -1284,25 +1331,6 @@ class Workspace(tk.Frame):
         window.protocol("WM_DELETE_WINDOW", close_window)
         self._set_active_hand_effect_target(hand_target)
 
-    @staticmethod
-    def _capture_scene_separation_layer_state(layer):
-        if layer is None:
-            return None
-
-        return {
-            "x": layer.x,
-            "y": layer.y,
-            "scale": layer.scale,
-            "opacity": layer.opacity,
-            "hue_shift": layer.hue_shift,
-            "saturation": layer.saturation,
-            "value": layer.value,
-            "keyframe_tracks": {
-                name: track.to_dict()
-                for name, track in layer.keyframe_tracks.items()
-            },
-        }
-
     def _open_scene_separation(self):
         selected_clip = self.timeline.selected_clip
         if selected_clip is None:
@@ -1314,10 +1342,10 @@ class Workspace(tk.Frame):
             if selected_layer is not None
             else "Layer"
         )
+
         source_layer_state = self._capture_scene_separation_layer_state(
             selected_layer
         )
-
         window = SceneSeparationWindow(
             self,
             selected_clip,
@@ -1338,16 +1366,32 @@ class Workspace(tk.Frame):
 
         window.protocol("WM_DELETE_WINDOW", close_scene_separation)
 
+    @staticmethod
+    def _capture_scene_separation_layer_state(layer):
+        if layer is None:
+            return None
+        return {
+            "visible": bool(layer.visible),
+            "x": layer.x,
+            "y": layer.y,
+            "scale": layer.scale,
+            "opacity": layer.opacity,
+            "hue_shift": layer.hue_shift,
+            "saturation": layer.saturation,
+            "value": layer.value,
+            "keyframes": {
+                name: track.to_dict()
+                for name, track in layer.keyframe_tracks.items()
+            },
+        }
+
     def _add_scene_separation_layers(
-        self,
-        source_clip,
-        exported_layers,
-        source_layer_state=None,
+        self, source_clip, exported_layers, source_layer_state=None
     ):
         for layer_name, image_path in exported_layers:
             layer = Layer(layer_name)
-
             if source_layer_state is not None:
+                layer.visible = source_layer_state["visible"]
                 layer.x = source_layer_state["x"]
                 layer.y = source_layer_state["y"]
                 layer.scale = source_layer_state["scale"]
@@ -1357,15 +1401,13 @@ class Workspace(tk.Frame):
                 layer.value = source_layer_state["value"]
                 layer.keyframe_tracks = {
                     name: KeyframeTrack.from_dict(track_data)
-                    for name, track_data
-                    in source_layer_state["keyframe_tracks"].items()
+                    for name, track_data in source_layer_state["keyframes"].items()
                 }
-
             segment_clip = MediaClip(
                 image_path,
                 start_time=source_clip.start_time,
                 duration=source_clip.duration,
-                source_start_time=getattr(source_clip, "source_start_time", 0.0),
+                source_start_time=0.0,
             )
             layer.add_clip(segment_clip)
             self.timeline.layers.insert(0, layer)

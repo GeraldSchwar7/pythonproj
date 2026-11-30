@@ -632,8 +632,11 @@ class DisplayPanel(tk.Frame):
     ):
         image = self._still_image_cache.get(clip.file_path)
         if image is None:
-            with Image.open(clip.file_path) as source:
-                image = source.convert("RGBA")
+            try:
+                with Image.open(clip.file_path) as source:
+                    image = source.convert("RGBA")
+            except (OSError, ValueError):
+                return None
 
             self._still_image_cache[clip.file_path] = image
             while len(self._still_image_cache) > 8:
@@ -913,6 +916,8 @@ class DisplayPanel(tk.Frame):
                         width,
                         height
                     )
+                    if photo is None:
+                        continue
 
                 self.viewport_photos.append(
                     photo
@@ -976,13 +981,16 @@ class DisplayPanel(tk.Frame):
         clip = self.selected_particle_clip
         if clip is None:
             return []
-        bounds, center, ray_end = particle_source_geometry(
-            clip,
-            self.viewport_time,
-            (width, height),
-            preview_scale,
-            self._particle_image_cache,
-        )
+        try:
+            bounds, center, ray_end = particle_source_geometry(
+                clip,
+                self.viewport_time,
+                (width, height),
+                preview_scale,
+                self._particle_image_cache,
+            )
+        except (OSError, ValueError):
+            return []
         return [(clip, bounds, center, ray_end)]
 
     def _draw_viewport_bounds(self, width, height):
