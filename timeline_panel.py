@@ -84,6 +84,10 @@ class TimelinePanel(tk.Frame):
         self.dragged_clip = None
         self.dragged_clip_layer = None
         self.drag_offset_time = 0.0
+        self.drag_original_start_time = None
+        self.drag_original_layer = None
+        self.drag_layer_keyframe_snapshots = None
+        self.drag_clip_keyframe_snapshot = None
         self.is_dragging_clip = False
         self.is_dragging_playhead = False
         self.resizing_clip = None
@@ -839,6 +843,97 @@ class TimelinePanel(tk.Frame):
 
         return layer_index
 
+
+    def _capture_clip_move_keyframes(self, layer, clip):
+        """Snapshot keyframes before a clip drag so motion never compounds."""
+        self.drag_original_start_time = float(clip.start_time)
+        self.drag_original_layer = layer
+        self.drag_layer_keyframe_snapshots = {
+            item: {
+                name: track.to_dict()
+                for name, track in getattr(item, "keyframe_tracks", {}).items()
+            }
+            for item in self.layers
+        }
+        self.drag_clip_keyframe_snapshot = {
+            name: track.to_dict()
+            for name, track in getattr(clip, "keyframe_tracks", {}).items()
+        }
+
+    def _restore_drag_layer_keyframes(self):
+        if self.drag_layer_keyframe_snapshots is None:
+            return
+        for layer, snapshot in self.drag_layer_keyframe_snapshots.items():
+            layer.keyframe_tracks = {
+                name: KeyframeTrack.from_dict(track_data)
+                for name, track_data in snapshot.items()
+            }
+
+    def _apply_clip_move_keyframes(self, target_layer, time_delta):
+        """Move animation with the dragged clip using the drag-start snapshot."""
+        clip = self.dragged_clip
+        source_layer = self.drag_original_layer
+        if clip is None or source_layer is None:
+            return
+
+        # Always rebuild from drag-start state so repeated motion events do not
+        # accumulate timing error.
+        self._restore_drag_layer_keyframes()
+
+        if clip.media_type == "particles":
+            clip.keyframe_tracks = {}
+            for name, track_data in (self.drag_clip_keyframe_snapshot or {}).items():
+                shifted = KeyframeTrack()
+                for keyframe in track_data.get("keyframes", []):
+                    shifted.set_keyframe(
+                        max(0.0, keyframe["time"] + time_delta),
+                        keyframe["value"],
+                        keyframe["interpolation"],
+                    )
+                if shifted.keyframes:
+                    clip.keyframe_tracks[name] = shifted
+            return
+
+        original_start = self.drag_original_start_time
+        original_end = original_start + clip.duration
+        source_snapshot = (self.drag_layer_keyframe_snapshots or {}).get(
+            source_layer, {}
+        )
+
+        for name, track_data in source_snapshot.items():
+            moving = [
+                keyframe
+                for keyframe in track_data.get("keyframes", [])
+                if original_start <= keyframe["time"] <= original_end
+            ]
+            if not moving:
+                continue
+
+            # Remove this clip's original keyframes from the source layer.
+            source_track = source_layer.keyframe_tracks.get(name)
+            if source_track is not None:
+                for keyframe in moving:
+                    source_track.remove_keyframe(keyframe["time"])
+                if not source_track.keyframes:
+                    source_layer.keyframe_tracks.pop(name, None)
+
+            # Add them at the shifted times on whichever layer owns the clip now.
+            target_track = target_layer.keyframe_tracks.setdefault(
+                name, KeyframeTrack()
+            )
+            for keyframe in moving:
+                target_track.set_keyframe(
+                    max(0.0, keyframe["time"] + time_delta),
+                    keyframe["value"],
+                    keyframe["interpolation"],
+                )
+
+    def _clear_clip_move_keyframes(self):
+        self.drag_original_start_time = None
+        self.drag_original_layer = None
+        self.drag_layer_keyframe_snapshots = None
+        self.drag_clip_keyframe_snapshot = None
+
     def _mouse_pressed(self, event):
         timeline_x = self.canvas.canvasx(event.x)
         timeline_y = self.canvas.canvasy(event.y)
@@ -878,6 +973,7 @@ class TimelinePanel(tk.Frame):
                 self.is_dragging_clip = True
                 mouse_time = timeline_x / self.pixels_per_second
                 self.drag_offset_time = mouse_time - clip.start_time
+                self._capture_clip_move_keyframes(layer, clip)
                 return
 
             if self.current_tool == "Copy":
@@ -1038,8 +1134,8 @@ class TimelinePanel(tk.Frame):
 
         snap_interval = 0.25
         new_start_time = round(new_start_time / snap_interval) * snap_interval
-        self.dragged_clip.start_time = new_start_time
 
+        target_layer = self.dragged_clip_layer
         target_layer_index = int((timeline_y - self.RULER_HEIGHT) // self.TRACK_HEIGHT)
         if 0 <= target_layer_index < len(self.layers):
             target_layer = self.layers[target_layer_index]
@@ -1049,6 +1145,10 @@ class TimelinePanel(tk.Frame):
                 self.dragged_clip_layer = target_layer
                 self.selected_clip_layer = target_layer
                 self.select_layer(target_layer)
+
+        self.dragged_clip.start_time = new_start_time
+        time_delta = new_start_time - self.drag_original_start_time
+        self._apply_clip_move_keyframes(target_layer, time_delta)
 
         if self.dragged_clip.end_time > self.timeline_duration:
             self.timeline_duration = self.dragged_clip.end_time + 5.0
@@ -1083,6 +1183,7 @@ class TimelinePanel(tk.Frame):
         self.dragged_clip_layer = None
         self.drag_offset_time = 0.0
         self.is_dragging_clip = False
+        self._clear_clip_move_keyframes()
         self.redraw()
 
         self._notify_timeline_changed()
