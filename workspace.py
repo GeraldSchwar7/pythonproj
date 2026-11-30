@@ -794,8 +794,8 @@ class Workspace(tk.Frame):
 
         window = tk.Toplevel(self)
         window.title("Hue / Saturation / Value")
-        window.geometry("620x650")
-        window.minsize(520, 560)
+        window.geometry("760x760")
+        window.minsize(640, 650)
         window.transient(self.winfo_toplevel())
         window.configure(bg=BG)
 
@@ -996,6 +996,8 @@ class Workspace(tk.Frame):
                 resolution=resolution,
                 orient=tk.HORIZONTAL,
                 showvalue=False,
+                width=28,
+                sliderlength=34,
                 command=update,
                 bg=PANEL,
                 fg=TEXT_DIM,
@@ -1005,6 +1007,36 @@ class Workspace(tk.Frame):
                 bd=0,
             )
             scale.pack(fill="x")
+
+            def jump_to_slider_click(event, slider=scale):
+                slider.update_idletasks()
+                width = max(1, slider.winfo_width())
+                slider_length = float(slider.cget("sliderlength"))
+                half_slider = slider_length / 2.0
+                usable_width = max(1.0, width - slider_length)
+                fraction = (event.x - half_slider) / usable_width
+                fraction = max(0.0, min(1.0, fraction))
+                slider_minimum = float(slider.cget("from"))
+                slider_maximum = float(slider.cget("to"))
+                slider_resolution = abs(float(slider.cget("resolution")))
+                clicked_value = slider_minimum + (
+                    slider_maximum - slider_minimum
+                ) * fraction
+                if slider_resolution > 0:
+                    clicked_value = slider_minimum + round(
+                        (clicked_value - slider_minimum) / slider_resolution
+                    ) * slider_resolution
+                clicked_value = max(
+                    min(slider_minimum, slider_maximum),
+                    min(max(slider_minimum, slider_maximum), clicked_value),
+                )
+                slider.set(clicked_value)
+
+            scale.bind(
+                "<Button-1>",
+                jump_to_slider_click,
+                add="+",
+            )
             scale.bind(
                 "<Button-1>",
                 lambda event, name=attribute: activate_hand_attribute(
@@ -1097,12 +1129,14 @@ class Workspace(tk.Frame):
             "Previous Keyframe",
             lambda: move_to_keyframe(previous=True),
         )
+        previous_button.configure(font=(FONT, 11, "bold"), padx=18, pady=10)
         previous_button.pack(side="left")
         next_button = flat_button(
             navigation_row,
             "Next Keyframe",
             lambda: move_to_keyframe(previous=False),
         )
+        next_button.configure(font=(FONT, 11, "bold"), padx=18, pady=10)
         next_button.pack(side="right")
 
         button_row = tk.Frame(container, bg=PANEL)
@@ -1215,23 +1249,28 @@ class Workspace(tk.Frame):
             self.display.set_viewport_time(current_time)
             self.timeline._notify_timeline_changed()
 
-        flat_button(
+        reset_button = flat_button(
             button_row,
             "Reset at Playhead",
             reset_controls,
-        ).pack(side="left")
+        )
+        reset_button.configure(font=(FONT, 11, "bold"), padx=18, pady=10)
+        reset_button.pack(side="left")
         remove_button = flat_button(
             button_row,
             "Remove Keyframe",
             remove_hsv_keyframes,
         )
+        remove_button.configure(font=(FONT, 11, "bold"), padx=18, pady=10)
         remove_button.pack(side="left", padx=6)
-        flat_button(
+        set_keyframe_button = flat_button(
             button_row,
             "Set / Update Keyframe",
             set_hsv_keyframes,
             accent=True,
-        ).pack(side="right")
+        )
+        set_keyframe_button.configure(font=(FONT, 11, "bold"), padx=18, pady=10)
+        set_keyframe_button.pack(side="right")
 
         sync_controls()
 
@@ -1251,12 +1290,14 @@ class Workspace(tk.Frame):
             window.after(100, follow_playhead)
 
         window.after(100, follow_playhead)
-        flat_button(
+        done_button = flat_button(
             button_row,
             "Done",
             lambda: close_window(),
             accent=True,
-        ).pack(side="right")
+        )
+        done_button.configure(font=(FONT, 11, "bold"), padx=18, pady=10)
+        done_button.pack(side="right")
 
         def set_hand_normalized_value(attribute, normalized_value):
             control = controls[attribute]

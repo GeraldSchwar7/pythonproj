@@ -53,8 +53,8 @@ class ParticleSettingsWindow(tk.Toplevel):
         self.active_hand_property = None
 
         self.title("Particle Emitter")
-        self.geometry("620x780")
-        self.minsize(520, 620)
+        self.geometry("760x900")
+        self.minsize(640, 720)
         self.transient(parent.winfo_toplevel())
         self.configure(bg=BG)
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -112,11 +112,13 @@ class ParticleSettingsWindow(tk.Toplevel):
 
         image_row = tk.Frame(container, bg=PANEL)
         image_row.pack(fill="x", pady=(0, 14))
-        flat_button(
+        choose_image_button = flat_button(
             image_row,
             "Choose Image...",
             self._choose_image,
-        ).pack(side="left")
+        )
+        choose_image_button.configure(font=(FONT, 11, "bold"), padx=18, pady=10)
+        choose_image_button.pack(side="left")
         self.image_label = tk.Label(
             image_row,
             text="",
@@ -149,7 +151,8 @@ class ParticleSettingsWindow(tk.Toplevel):
                     names
                 ),
             )
-            button.pack(side="left", padx=(0, 5))
+            button.configure(font=(FONT, 11, "bold"), padx=16, pady=9)
+            button.pack(side="left", padx=(0, 7))
             self.transform_key_buttons[label] = (button, properties)
         self.transform_readout = tk.Label(
             transform_row,
@@ -190,9 +193,9 @@ class ParticleSettingsWindow(tk.Toplevel):
             justify="left",
         ).pack(anchor="w", pady=(8, 12))
 
-        flat_button(container, "Done", self.close, accent=True).pack(
-            anchor="e"
-        )
+        done_button = flat_button(container, "Done", self.close, accent=True)
+        done_button.configure(font=(FONT, 11, "bold"), padx=20, pady=10)
+        done_button.pack(anchor="e")
         # Clear the selected secondary-hand property when the user clicks
         # anywhere in this editor other than one of its value sliders.
         self.bind("<Button-1>", self._handle_hand_property_click_away, add="+")
@@ -249,6 +252,7 @@ class ParticleSettingsWindow(tk.Toplevel):
             lambda name=property_name: self._toggle_keyframe(name),
             width=3,
         )
+        key_button.configure(font=(FONT, 11, "bold"), padx=12, pady=7)
         key_button.pack(side="right")
 
         scale = tk.Scale(
@@ -258,6 +262,8 @@ class ParticleSettingsWindow(tk.Toplevel):
             resolution=resolution,
             orient=tk.HORIZONTAL,
             showvalue=False,
+            width=28,
+            sliderlength=34,
             bg=PANEL,
             fg=TEXT_DIM,
             troughcolor=PANEL_LIGHT,
@@ -268,6 +274,36 @@ class ParticleSettingsWindow(tk.Toplevel):
             ),
         )
         scale.pack(fill="x")
+
+        def jump_to_slider_click(event, slider=scale):
+            slider.update_idletasks()
+            width = max(1, slider.winfo_width())
+            slider_length = float(slider.cget("sliderlength"))
+            half_slider = slider_length / 2.0
+            usable_width = max(1.0, width - slider_length)
+            fraction = (event.x - half_slider) / usable_width
+            fraction = max(0.0, min(1.0, fraction))
+            slider_minimum = float(slider.cget("from"))
+            slider_maximum = float(slider.cget("to"))
+            slider_resolution = abs(float(slider.cget("resolution")))
+            clicked_value = slider_minimum + (
+                slider_maximum - slider_minimum
+            ) * fraction
+            if slider_resolution > 0:
+                clicked_value = slider_minimum + round(
+                    (clicked_value - slider_minimum) / slider_resolution
+                ) * slider_resolution
+            clicked_value = max(
+                min(slider_minimum, slider_maximum),
+                min(max(slider_minimum, slider_maximum), clicked_value),
+            )
+            slider.set(clicked_value)
+
+        scale.bind(
+            "<Button-1>",
+            jump_to_slider_click,
+            add="+",
+        )
         scale.bind(
             "<Button-1>",
             lambda event, name=property_name: self._activate_hand_property(
