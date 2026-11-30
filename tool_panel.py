@@ -16,8 +16,32 @@ class ToolPanel(tk.Frame):
         self.current_tool = "Select"
         self.on_tool_selected = on_tool_selected
         self.buttons = {}
+        self._scrollbar_visible = False
 
-        header = tk.Frame(self, bg=PANEL)
+        self.canvas = tk.Canvas(
+            self,
+            bg=PANEL,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self.scrollbar = tk.Scrollbar(
+            self,
+            orient=tk.VERTICAL,
+            command=self.canvas.yview,
+        )
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+
+        self.content = tk.Frame(self.canvas, bg=PANEL)
+        self._content_window = self.canvas.create_window(
+            (0, 0),
+            window=self.content,
+            anchor="nw",
+        )
+        self.content.bind("<Configure>", self._on_content_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+
+        header = tk.Frame(self.content, bg=PANEL)
         header.pack(fill="x", padx=13, pady=(12, 8))
         panel_title(header, "Toolbox").pack(side="left")
         tk.Label(
@@ -31,7 +55,7 @@ class ToolPanel(tk.Frame):
         ).pack(side="right")
 
         tk.Label(
-            self,
+            self.content,
             text="Hold a gesture for 2 seconds to activate",
             bg=PANEL,
             fg=TEXT_DIM,
@@ -50,7 +74,7 @@ class ToolPanel(tk.Frame):
 
         for name, icon, gesture, hint in tools:
             row = tk.Button(
-                self,
+                self.content,
                 text=f"{icon}   {name}   {gesture}",
                 anchor="w",
                 command=lambda t=name: self.select_tool(t),
@@ -69,7 +93,60 @@ class ToolPanel(tk.Frame):
             row.pack(fill="x", padx=8, pady=2)
             self.buttons[name] = row
 
+        self._bind_mousewheel(self.content)
         self._refresh_selection()
+
+    def _on_content_configure(self, _event=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self.after_idle(self._update_scrollbar_visibility)
+
+    def _on_canvas_configure(self, event):
+        self.canvas.itemconfigure(self._content_window, width=event.width)
+        self.after_idle(self._update_scrollbar_visibility)
+
+    def _update_scrollbar_visibility(self):
+        if not self.winfo_exists():
+            return
+        content_height = self.content.winfo_reqheight()
+        available_height = self.canvas.winfo_height()
+        needs_scrollbar = available_height > 1 and content_height > available_height
+
+        if needs_scrollbar and not self._scrollbar_visible:
+            self.scrollbar.pack(side="right", fill="y")
+            self._scrollbar_visible = True
+        elif not needs_scrollbar and self._scrollbar_visible:
+            self.scrollbar.pack_forget()
+            self.canvas.yview_moveto(0.0)
+            self._scrollbar_visible = False
+
+    def _bind_mousewheel(self, widget):
+        widget.bind("<Enter>", self._enable_mousewheel, add="+")
+        widget.bind("<Leave>", self._disable_mousewheel, add="+")
+        for child in widget.winfo_children():
+            self._bind_mousewheel(child)
+
+    def _enable_mousewheel(self, _event=None):
+        self.bind_all("<MouseWheel>", self._on_mousewheel)
+        self.bind_all("<Button-4>", self._on_mousewheel)
+        self.bind_all("<Button-5>", self._on_mousewheel)
+
+    def _disable_mousewheel(self, _event=None):
+        self.unbind_all("<MouseWheel>")
+        self.unbind_all("<Button-4>")
+        self.unbind_all("<Button-5>")
+
+    def _on_mousewheel(self, event):
+        if not self._scrollbar_visible:
+            return "break"
+        delta = getattr(event, "delta", 0)
+        if delta:
+            amount = int(-delta / 120)
+            if amount == 0:
+                amount = -1 if delta > 0 else 1
+        else:
+            amount = -1 if getattr(event, "num", None) == 4 else 1
+        self.canvas.yview_scroll(amount, "units")
+        return "break"
 
     def _refresh_selection(self):
         for name, button in self.buttons.items():
@@ -95,16 +172,6 @@ class ToolPanel(tk.Frame):
             self.on_tool_selected(tool)
         print("Selected tool:", tool)
 
-
-    def activate_tool(
-        self,
-        tool_name
-    ):
-
+    def activate_tool(self, tool_name):
         self.current_tool = tool_name
-
-        # Use your existing selection method if you
-        # already have one.
-        self.select_tool(
-            tool_name
-        )
+        self.select_tool(tool_name)

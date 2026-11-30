@@ -10,6 +10,25 @@ from layer import Layer
 from keyframes import KeyframeTrack
 
 
+LAYER_KEYFRAME_COLORS = {
+    "hue_shift": "#ff6b9d",
+    "saturation": "#ffd166",
+    "value": "#56cfe1",
+}
+PARTICLE_KEYFRAME_COLORS = {
+    "opacity": "#f8f9fa",
+    "speed": "#ff9f1c",
+    "gravity": "#9b5de5",
+    "size_variation": "#00bbf9",
+    "scattering": "#f15bb5",
+    "speed_variance": "#00f5d4",
+    "angle": "#fee440",
+    "x": "#90be6d",
+    "y": "#f94144",
+    "scale": "#577590",
+}
+
+
 class TimelinePanel(tk.Frame):
     HISTORY_LIMIT = 100
     TRACK_HEIGHT = 64
@@ -23,7 +42,8 @@ class TimelinePanel(tk.Frame):
                  on_timeline_changed=None, on_layer_selected=None,
                  on_status=None, on_hand_control_toggle=None,
                  on_calibrate=None, on_clip_selected=None,
-                 on_particle_clip_edit=None):
+                 on_particle_clip_edit=None,
+                 on_layer_effects_edit=None):
         super().__init__(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
 
         self.layers = [
@@ -46,6 +66,7 @@ class TimelinePanel(tk.Frame):
         self.on_calibrate = on_calibrate
         self.on_clip_selected = on_clip_selected
         self.on_particle_clip_edit = on_particle_clip_edit
+        self.on_layer_effects_edit = on_layer_effects_edit
         self.clipboard_clip = None
         self.last_mouse_timeline_position = None
 
@@ -135,7 +156,6 @@ class TimelinePanel(tk.Frame):
             "Calibrate",
             self._open_hand_control_settings
         ).pack(side="left", padx=2)
-
         flat_button(
             header,
             "+",
@@ -720,6 +740,12 @@ class TimelinePanel(tk.Frame):
         layer, clip = self._find_clip_at_position(timeline_x, timeline_y)
         if clip is not None:
             self._select_clip(layer, clip)
+            if (
+                clip.media_type != "particles"
+                and self.on_layer_effects_edit is not None
+            ):
+                self.on_layer_effects_edit(clip, layer)
+                return "break"
             edit_callback = getattr(self, "on_particle_clip_edit", None)
             if (
                 clip.media_type == "particles"
@@ -1332,6 +1358,57 @@ class TimelinePanel(tk.Frame):
                         fill=TEXT,
                         width=3
                     )
+
+                self._draw_clip_keyframes(layer, clip, x0, x1, y0)
+
+    def _draw_clip_keyframes(self, layer, clip, x0, x1, y0):
+        if clip.media_type == "particles":
+            track_sets = (
+                (
+                    getattr(layer, "keyframe_tracks", {}),
+                    LAYER_KEYFRAME_COLORS,
+                ),
+                (
+                    getattr(clip, "keyframe_tracks", {}),
+                    PARTICLE_KEYFRAME_COLORS,
+                ),
+            )
+        else:
+            track_sets = ((
+                getattr(layer, "keyframe_tracks", {}),
+                LAYER_KEYFRAME_COLORS,
+            ),)
+
+        marker_index = 0
+        for tracks, colors in track_sets:
+            for property_name, color in colors.items():
+                track = tracks.get(property_name)
+                if track is None:
+                    continue
+                for keyframe in track.keyframes:
+                    time = keyframe.get("time")
+                    if (
+                        time is None
+                        or not clip.start_time <= time <= clip.end_time
+                    ):
+                        continue
+                    x = time * self.pixels_per_second
+                    if not x0 <= x <= x1:
+                        continue
+                    marker_y = y0 + 3 + (marker_index % 7) * 4
+                    self.canvas.create_polygon(
+                        x,
+                        marker_y,
+                        x + 3,
+                        marker_y + 3,
+                        x,
+                        marker_y + 6,
+                        x - 3,
+                        marker_y + 3,
+                        fill=color,
+                        outline="",
+                    )
+                    marker_index += 1
 
     def _draw_playhead(self, height):
         x = self.current_time * self.pixels_per_second

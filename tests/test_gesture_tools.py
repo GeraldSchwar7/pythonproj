@@ -13,6 +13,7 @@ from asset_browser import AssetBrowser
 from display_panel import DisplayPanel
 from gesture_controller import GestureController
 from hand_tracker import HandMouseController, HandTracker
+from secondary_tracker import SecondaryTracker
 from layer import Layer
 from media_clip import MediaClip
 from particle_clip import ParticleClip
@@ -139,6 +140,11 @@ class AppGestureRoutingTests(unittest.TestCase):
         app.hand_tracker = Mock()
         app.hand_tracker.update_pinch.side_effect = pinch_states
         app.hand_tracker.get_index_finger.return_value = None
+        app.normal_hand = "Left"
+        app.effect_hand = "Right"
+        app.secondary_tracker = Mock()
+        app.effect_hand_controller = Mock()
+        app.right_hand_smoother = Mock()
         app.hand_tracker.cancel_pinch.return_value = {
             "pinching": False,
             "pressed": False,
@@ -527,6 +533,158 @@ class AppGestureRoutingTests(unittest.TestCase):
             app.workspace.timeline.set_hand_control_paused.call_args_list,
             [unittest.mock.call(True), unittest.mock.call(False)]
         )
+
+
+class HandRoleRoutingTests(unittest.TestCase):
+    def test_primary_controls_use_configured_normal_hand(self):
+        app = CameraViewerApp.__new__(CameraViewerApp)
+        app.normal_hand = "Right"
+        app.hand_control_paused = False
+        app.pinch_drag_allowed = False
+        app.hand_tracker = Mock()
+        app.hand_tracker.update_pinch.return_value = {
+            "pinching": False,
+            "pressed": False,
+            "clicked": False,
+            "tap": False,
+            "released": False,
+            "dragging": False,
+            "drag_offset": (0, 0),
+            "cancelled": False,
+        }
+        app.hand_tracker.get_index_finger.return_value = (320, 240)
+        app.hand_mouse = Mock()
+        app.hand_mouse.is_mouse_down = False
+        app.gesture_controller = Mock()
+        app.gesture_controller.detect_tool_gesture.return_value = None
+        app.gesture_controller.update_tool_gesture.return_value = {
+            "triggered": False,
+            "active": False,
+            "progress": 0.0,
+            "tool": None,
+        }
+        app.workspace = Mock()
+        app.editor = Mock()
+        app.set_status = Mock()
+        frame = SimpleNamespace(shape=(480, 640, 3))
+
+        app._process_hand_controls(frame, {})
+
+        app.hand_tracker.update_pinch.assert_called_once_with(frame, "Right")
+        app.hand_tracker.get_index_finger.assert_called_once_with(frame, "Right")
+        app.hand_mouse.move.assert_called_once_with(320, 240, 640, 480)
+
+    def test_swap_hand_roles_swaps_primary_and_effect_assignments(self):
+        app = CameraViewerApp.__new__(CameraViewerApp)
+        app.normal_hand = "Left"
+        app.effect_hand = "Right"
+        app.pinch_drag_allowed = True
+        app.hand_mouse = Mock()
+        app.hand_mouse.is_mouse_down = False
+        app.hand_tracker = Mock()
+        app.gesture_controller = Mock()
+        app.effect_hand_controller = Mock()
+        app.right_hand_smoother = Mock()
+        app.secondary_tracker = Mock()
+        app.workspace = Mock()
+        app.set_status = Mock()
+
+        app.swap_hand_roles()
+
+        self.assertEqual(app.normal_hand, "Right")
+        self.assertEqual(app.effect_hand, "Left")
+        self.assertFalse(app.pinch_drag_allowed)
+        app.hand_tracker.cancel_pinch.assert_called_once_with()
+        app.secondary_tracker.set_active.assert_called_once_with(False)
+        app.workspace.update_effect_hand_controls.assert_called_once_with(None)
+        app.workspace.timeline.set_hand_roles.assert_called_once_with("Right", "Left")
+
+    def test_timeline_swap_button_delegates_and_role_label_updates(self):
+        panel = TimelinePanel.__new__(TimelinePanel)
+        panel.on_swap_hands = Mock()
+        panel.swap_hands_button = Mock()
+
+        panel._swap_hands()
+        panel.set_hand_roles("Right", "Left")
+
+        panel.on_swap_hands.assert_called_once_with()
+        panel.swap_hands_button.configure.assert_called_once_with(
+            text="Swap Hands (Normal: R / Effects: L)"
+        )
+
+
+class SecondaryTrackerTests(unittest.TestCase):
+    def make_tracker(self):
+        tracker = SecondaryTracker.__new__(SecondaryTracker)
+        tracker.active = False
+        tracker.results = None
+        tracker.cancel_pinch = Mock()
+        tracker.process = Mock()
+        tracker.get_landmarks = Mock(return_value={8: (100, 80)})
+        return tracker
+
+    def test_secondary_tracker_does_not_process_while_inactive(self):
+        tracker = self.make_tracker()
+
+        self.assertIsNone(tracker.process_effect_hand(object(), "Right"))
+        tracker.process.assert_not_called()
+        tracker.get_landmarks.assert_not_called()
+
+    def test_secondary_tracker_processes_only_when_activated(self):
+        tracker = self.make_tracker()
+        tracker.set_active(True)
+        frame = object()
+
+        landmarks = tracker.process_effect_hand(frame, "Left")
+
+        self.assertEqual(landmarks, {8: (100, 80)})
+        tracker.process.assert_called_once_with(frame)
+        tracker.get_landmarks.assert_called_once_with(frame, "Left")
+
+    def test_deactivating_secondary_tracker_clears_cached_result(self):
+        tracker = self.make_tracker()
+        tracker.active = True
+        tracker.results = object()
+
+        tracker.set_active(False)
+
+        self.assertFalse(tracker.active)
+        self.assertIsNone(tracker.results)
+        tracker.cancel_pinch.assert_called_once_with()
+
+
+class HandednessFilteringTests(unittest.TestCase):
+    @staticmethod
+    def classification(label):
+        return SimpleNamespace(category_name=label)
+
+    def test_main_tracker_selects_requested_handedness(self):
+        tracker = HandTracker.__new__(HandTracker)
+        tracker.swap_handedness = False
+        tracker.results = SimpleNamespace(
+            hand_landmarks=[object(), object()],
+            handedness=[
+                [self.classification("Left")],
+                [self.classification("Right")],
+            ],
+        )
+
+        self.assertEqual(tracker._hand_index("Left"), 0)
+        self.assertEqual(tracker._hand_index("Right"), 1)
+
+    def test_mirrored_camera_handedness_can_be_swapped(self):
+        tracker = HandTracker.__new__(HandTracker)
+        tracker.swap_handedness = True
+        tracker.results = SimpleNamespace(
+            hand_landmarks=[object(), object()],
+            handedness=[
+                [self.classification("Left")],
+                [self.classification("Right")],
+            ],
+        )
+
+        self.assertEqual(tracker._hand_index("Left"), 1)
+        self.assertEqual(tracker._hand_index("Right"), 0)
 
 
 class TimelineHandDragTargetTests(unittest.TestCase):

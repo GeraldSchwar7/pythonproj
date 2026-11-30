@@ -20,12 +20,13 @@ class HandTracker:
     def __init__(
         self,
         model_path=None,
-        max_hands=1,
+        max_hands=2,
         detection_confidence=0.5,
         tracking_confidence=0.5,
         tracking_width=480,
         click_debounce=0.06,
-        click_hold_duration=2.0
+        click_hold_duration=2.0,
+        swap_handedness=False,
     ):
 
         # ----------------------------------------------------
@@ -58,6 +59,7 @@ class HandTracker:
         # ----------------------------------------------------
 
         self.tracking_width = tracking_width
+        self.swap_handedness = bool(swap_handedness)
 
         # ----------------------------------------------------
         # MediaPipe configuration
@@ -227,6 +229,33 @@ class HandTracker:
             ) > 0
         )
 
+    def _hand_index(self, handedness):
+        if not self.hand_detected():
+            return None
+
+        handedness_results = getattr(self.results, "handedness", None)
+        if handedness_results is None:
+            return None
+
+        requested = handedness.casefold()
+        if getattr(self, "swap_handedness", False):
+            requested = {
+                "left": "right",
+                "right": "left",
+            }.get(requested, requested)
+        for index, classifications in enumerate(handedness_results):
+            if not classifications:
+                continue
+            classification = classifications[0]
+            label = (
+                getattr(classification, "category_name", None)
+                or getattr(classification, "display_name", None)
+                or getattr(classification, "label", None)
+            )
+            if isinstance(label, str) and label.casefold() == requested:
+                return index
+        return None
+
     # ========================================================
     # GET LANDMARK
     # ========================================================
@@ -234,14 +263,16 @@ class HandTracker:
     def get_landmark(
         self,
         frame,
-        landmark_id
+        landmark_id,
+        handedness="Left",
     ):
 
-        if not self.hand_detected():
+        hand_index = self._hand_index(handedness)
+        if hand_index is None:
             return None
 
         hand = (
-            self.results.hand_landmarks[0]
+            self.results.hand_landmarks[hand_index]
         )
 
         if landmark_id >= len(hand):
@@ -270,12 +301,13 @@ class HandTracker:
     # ========================================================
     # GET LANDMARKS
     # ========================================================
-    def get_landmarks(self, frame):
+    def get_landmarks(self, frame, handedness="Left"):
 
-        if not self.hand_detected():
+        hand_index = self._hand_index(handedness)
+        if hand_index is None:
             return None
 
-        hand = self.results.hand_landmarks[0]
+        hand = self.results.hand_landmarks[hand_index]
 
         height, width = frame.shape[:2]
 
@@ -302,17 +334,18 @@ class HandTracker:
     # INDEX FINGER
     # ========================================================
 
-    def get_index_finger(self, frame):
+    def get_index_finger(self, frame, handedness="Left"):
 
         return self.get_landmark(
             frame,
-            8
+            8,
+            handedness,
         )
 
-    def get_palm_center(self, frame):
+    def get_palm_center(self, frame, handedness="Left"):
         palm_landmarks = (0, 5, 9, 13, 17)
         points = [
-            self.get_landmark(frame, landmark_id)
+            self.get_landmark(frame, landmark_id, handedness)
             for landmark_id in palm_landmarks
         ]
         if any(point is None for point in points):
@@ -328,22 +361,24 @@ class HandTracker:
     # THUMB
     # ========================================================
 
-    def get_thumb(self, frame):
+    def get_thumb(self, frame, handedness="Left"):
 
         return self.get_landmark(
             frame,
-            4
+            4,
+            handedness,
         )
 
     # ========================================================
     # MIDDLE FINGER
     # ========================================================
 
-    def get_middle_finger(self, frame):
+    def get_middle_finger(self, frame, handedness="Left"):
 
         return self.get_landmark(
             frame,
-            12
+            12,
+            handedness,
         )
 
     # ========================================================
@@ -354,17 +389,20 @@ class HandTracker:
         self,
         frame,
         landmark1,
-        landmark2
+        landmark2,
+        handedness="Left",
     ):
 
         point1 = self.get_landmark(
             frame,
-            landmark1
+            landmark1,
+            handedness,
         )
 
         point2 = self.get_landmark(
             frame,
-            landmark2
+            landmark2,
+            handedness,
         )
 
         if (
@@ -381,8 +419,8 @@ class HandTracker:
             y2 - y1
         )
 
-    def detect_pinch(self, frame):
-        state = self.update_pinch(frame)
+    def detect_pinch(self, frame, handedness="Left"):
+        state = self.update_pinch(frame, handedness)
         return state["pressed"]
 
     def cancel_pinch(self):
@@ -404,11 +442,11 @@ class HandTracker:
         self._reset_pinch_state()
         return state
 
-    def update_pinch(self, frame):
-        distance = self.get_distance(frame, 4, 8)
-        palm_size = self.get_distance(frame, 0, 9)
+    def update_pinch(self, frame, handedness="Left"):
+        distance = self.get_distance(frame, 4, 8, handedness)
+        palm_size = self.get_distance(frame, 0, 9, handedness)
         try:
-            hand_position = self.get_palm_center(frame)
+            hand_position = self.get_palm_center(frame, handedness)
         except (AttributeError, TypeError):
             hand_position = None
         current_time = time.monotonic()
