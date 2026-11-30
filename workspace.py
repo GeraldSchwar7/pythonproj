@@ -65,7 +65,6 @@ class Workspace(tk.Frame):
         on_status=None,
         on_hand_control_toggle=None,
         on_calibrate=None,
-        on_swap_hands=None,
         viewport_resolution=(1920, 1080),
         on_project_modified=None,
     ):
@@ -220,7 +219,6 @@ class Workspace(tk.Frame):
             on_scene_separation=self._open_scene_separation,
             on_hue_saturation=self._open_hue_saturation,
             on_particles=self._add_particle_emitter,
-            on_swap_hands=on_swap_hands,
         )
 
         self.layer_effects_container.pack_propagate(False)

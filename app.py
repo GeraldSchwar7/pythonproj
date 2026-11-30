@@ -26,14 +26,9 @@ from settings import (
 )
 from camera_manager import CameraManager
 from hand_tracker import HandTracker, HandMouseController
-from secondary_tracker import SecondaryTracker
 from workspace import Workspace
 from editor_controller import EditorController
 from gesture_controller import GestureController
-from effect_hand_controller import (
-    EffectHandController,
-    HandLandmarkSmoother,
-)
 from project_file import load_project_file, save_project_file
 from scene_separation import get_scene_separation_cache_root
 from exporter import (
@@ -57,8 +52,6 @@ class CameraViewerApp:
         self._update_frame_job = None
         self.pinch_drag_allowed = False
         self.hand_control_paused = False
-        self.normal_hand = "Left"
-        self.effect_hand = "Right"
         self.latest_hand_position = None
         self.last_frame_size = None
         self.hand_settings_window = None
@@ -100,19 +93,8 @@ class CameraViewerApp:
 
         self.camera_manager = CameraManager()
 
-        self.hand_tracker = HandTracker(
-            swap_handedness=True,
-            handedness=self.normal_hand,
-        )
-        self.secondary_tracker = SecondaryTracker(
-            swap_handedness=True,
-            handedness=self.effect_hand,
-        )
-
+        self.hand_tracker = HandTracker(max_hands=1)
         self.gesture_controller = GestureController()
-
-        self.effect_hand_controller = EffectHandController()
-        self.right_hand_smoother = HandLandmarkSmoother(alpha=0.35)
 
         self.hand_mouse = HandMouseController(smoothing=0.45)
 
@@ -138,7 +120,6 @@ class CameraViewerApp:
             on_status=self.set_status,
             on_hand_control_toggle=self.toggle_hand_control,
             on_calibrate=self.open_hand_control_settings,
-            on_swap_hands=self.swap_hand_roles,
             viewport_resolution=viewport_resolution,
             on_project_modified=self._mark_project_dirty,
         )
@@ -280,34 +261,6 @@ class CameraViewerApp:
         self.toggle_hand_control()
         return "break"
 
-    def swap_hand_roles(self):
-        if self.hand_mouse.is_mouse_down:
-            self.hand_mouse.mouse_up()
-        self.hand_tracker.cancel_pinch()
-        self.gesture_controller.reset_tool_gesture()
-        self.effect_hand_controller.reset()
-        self.right_hand_smoother.reset()
-        self.secondary_tracker.set_active(False)
-        self.workspace.update_effect_hand_controls(None)
-        self.pinch_drag_allowed = False
-
-        self.normal_hand, self.effect_hand = (
-            self.effect_hand,
-            self.normal_hand,
-        )
-        self.hand_tracker.set_handedness(self.normal_hand)
-        self.secondary_tracker.set_handedness(self.effect_hand)
-        self.workspace.layer_effects.set_hand_roles(
-            self.normal_hand,
-            self.effect_hand,
-        )
-        self.set_status(
-            "Hand roles swapped: {} = normal controls, {} = effects".format(
-                self.normal_hand,
-                self.effect_hand,
-            )
-        )
-
     def toggle_hand_control(self):
         self.set_hand_control_paused(not self.hand_control_paused)
 
@@ -321,9 +274,6 @@ class CameraViewerApp:
             self.hand_mouse.disable()
             self.hand_tracker.cancel_pinch()
             self.gesture_controller.reset_tool_gesture()
-            self.effect_hand_controller.reset()
-            self.right_hand_smoother.reset()
-            self.workspace.update_effect_hand_controls(None)
             self.pinch_drag_allowed = False
         else:
             self.hand_mouse.enable()
@@ -1521,7 +1471,6 @@ class CameraViewerApp:
 
             landmarks = self.hand_tracker.get_landmarks(
                 frame,
-                self.normal_hand,
             )
 
             # ========================================
@@ -1534,73 +1483,11 @@ class CameraViewerApp:
 
             self._process_hand_controls(frame, landmarks)
 
-            effect_popup_open = (
-                not self.hand_control_paused
-                and self.workspace.is_effect_hand_control_active()
-            )
-            self.secondary_tracker.set_active(effect_popup_open)
-
-            if effect_popup_open:
-                effect_hand_landmarks = (
-                    self.secondary_tracker.process_effect_hand(
-                        frame,
-                        self.effect_hand,
-                        shared_results=self.hand_tracker.results,
-                    )
-                )
-                smoothed_effect_hand_landmarks = self.right_hand_smoother.update(
-                    effect_hand_landmarks
-                )
-                effect_hand_state = self.effect_hand_controller.update(
-                    smoothed_effect_hand_landmarks
-                )
-                self.workspace.update_effect_hand_controls(effect_hand_state)
-            else:
-                smoothed_effect_hand_landmarks = None
-                self.effect_hand_controller.reset()
-                self.right_hand_smoother.reset()
-                self.workspace.update_effect_hand_controls(None)
-
-            if (
-                effect_popup_open
-                and smoothed_effect_hand_landmarks is not None
-            ):
-                fingertip_indices = {4, 8, 12, 16, 20}
-                for landmark_index, point in (
-                    smoothed_effect_hand_landmarks.items()
-                ):
-                    color = (
-                        (0, 165, 255)
-                        if landmark_index in fingertip_indices
-                        else (255, 0, 255)
-                    )
-                    radius = 5 if landmark_index in fingertip_indices else 3
-                    cv2.circle(
-                        frame,
-                        (round(point[0]), round(point[1])),
-                        radius,
-                        color,
-                        -1,
-                    )
-
-                wrist = smoothed_effect_hand_landmarks.get(0)
-                if wrist is not None:
-                    cv2.putText(
-                        frame,
-                        self.effect_hand[0].upper(),
-                        (round(wrist[0]) + 7, round(wrist[1]) - 7),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.5,
-                        (255, 0, 255),
-                        2,
-                        cv2.LINE_AA,
-                    )
-
             # frame = self.hand_tracker.draw(frame)
 
-            index_finger = self.hand_tracker.get_index_finger(frame, self.normal_hand)
+            index_finger = self.hand_tracker.get_index_finger(frame)
             self.latest_hand_position = index_finger
-            thumb = self.hand_tracker.get_thumb(frame, self.normal_hand)
+            thumb = self.hand_tracker.get_thumb(frame)
 
             if index_finger is not None:
 
@@ -1668,7 +1555,7 @@ class CameraViewerApp:
         detected_tool = self.gesture_controller.detect_tool_gesture(
             landmarks
         )
-        pinch_state = self.hand_tracker.update_pinch(frame, self.normal_hand)
+        pinch_state = self.hand_tracker.update_pinch(frame)
 
         # Select and Paste must be allowed to complete even when their
         # hand poses overlap the normal pinch detector.  In particular,
@@ -1730,7 +1617,7 @@ class CameraViewerApp:
             else:
                 self.hand_mouse.click()
 
-        index_finger = self.hand_tracker.get_index_finger(frame, self.normal_hand)
+        index_finger = self.hand_tracker.get_index_finger(frame)
         if (
             index_finger is not None
             and not pinch_state["pinching"]
@@ -1884,11 +1771,6 @@ class CameraViewerApp:
             self.hand_tracker.close()
         except Exception as error:
             print("Shutdown: could not close hand tracker:", error)
-
-        try:
-            self.secondary_tracker.close()
-        except Exception as error:
-            print("Shutdown: could not close secondary tracker:", error)
 
         try:
             self.workspace.display.destroy()

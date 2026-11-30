@@ -13,7 +13,6 @@ class LayerEffectsPanel(tk.Frame):
         on_scene_separation=None,
         on_hue_saturation=None,
         on_particles=None,
-        on_swap_hands=None,
     ):
         super().__init__(
             parent,
@@ -24,7 +23,6 @@ class LayerEffectsPanel(tk.Frame):
         self.on_scene_separation = on_scene_separation
         self.on_hue_saturation = on_hue_saturation
         self.on_particles = on_particles
-        self.on_swap_hands = on_swap_hands
         self.selected_layer = None
         self._scrollbar_visible = False
 
@@ -78,17 +76,6 @@ class LayerEffectsPanel(tk.Frame):
         )
         self.selected_layer_label.pack(fill="x", padx=13, pady=(0, 13))
 
-        tk.Label(
-            self.content, text="HAND ROLES", bg=PANEL, fg=TEXT_DIM,
-            font=(FONT, 7, "bold"),
-        ).pack(anchor="w", padx=13, pady=(0, 6))
-
-        self.swap_hands_button = flat_button(
-            self.content,
-            "Swap Hands (Normal: L / Effects: R)",
-            self._swap_hands,
-        )
-        self.swap_hands_button.pack(fill="x", padx=13, pady=(0, 13))
 
         tk.Label(
             self.content, text="QUICK ACTIONS", bg=PANEL, fg=TEXT_DIM,
@@ -162,17 +149,6 @@ class LayerEffectsPanel(tk.Frame):
     def _open_particles(self):
         if self.on_particles is not None:
             self.on_particles()
-
-    def _swap_hands(self):
-        if self.on_swap_hands is not None:
-            self.on_swap_hands()
-
-    def set_hand_roles(self, normal_hand, effect_hand):
-        self.swap_hands_button.configure(
-            text="Swap Hands (Normal: {} / Effects: {})".format(
-                normal_hand[0].upper(), effect_hand[0].upper()
-            )
-        )
 
     def set_layer(self, layer):
         self.selected_layer = layer
