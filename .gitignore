@@ -5,6 +5,9 @@ __pycache__/
 *.pyo
 
 # Virtual Environment
+.venv-1/
+venv-1/
+.venv
 .venv/
 venv/
 

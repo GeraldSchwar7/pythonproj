@@ -1,972 +1,576 @@
-
+import importlib
+import os
+import queue
+import tempfile
+import threading
 import tkinter as tk
-from tkinter import ttk, filedialog
-import cv2
-from PIL import Image, ImageTk
+from pathlib import Path
+from tkinter import ttk
+
+from settings import (
+    ACCENT,
+    BG,
+    BORDER,
+    DANGER,
+    FONT,
+    FONT_SMALL,
+    FONT_TITLE,
+    PANEL,
+    SUCCESS,
+    TEXT,
+    TEXT_DIM,
+    WARNING,
+    configure_ttk,
+    flat_button,
+)
 
 
-# ============================================================
-# SETTINGS
-# ============================================================
-
-BG = "#1e1e1e"
-PANEL = "#252526"
-PANEL_LIGHT = "#2d2d30"
-BORDER = "#3c3c3c"
-TEXT = "white"
-TEXT_DIM = "#bdbdbd"
-
-WINDOW_WIDTH = 1200
-WINDOW_HEIGHT = 800
-
-
-# ============================================================
-# CAMERA MANAGER
-# ============================================================
-
-class CameraManager:
-
-    def __init__(self):
-        self.cap = None
-        self.camera_index = None
-
-    def find_available_cameras(self, max_cameras=10):
-
-        cameras = []
-
-        for index in range(max_cameras):
-
-            cap = cv2.VideoCapture(index)
-
-            if cap.isOpened():
-
-                ret, _ = cap.read()
-
-                if ret:
-                    cameras.append(index)
-
-            cap.release()
-
-        return cameras
-
-    def open_camera(self, camera_index):
-
-        self.release()
-
-        self.camera_index = camera_index
-        self.cap = cv2.VideoCapture(camera_index)
-
-        return self.cap.isOpened()
-
-    def read_frame(self):
-
-        if self.cap is None:
-            return False, None
-
-        if not self.cap.isOpened():
-            return False, None
-
-        return self.cap.read()
-
-    def release(self):
-
-        if self.cap is not None:
-            self.cap.release()
-            self.cap = None
+APP_ROOT = Path(__file__).resolve().parent
+REQUIRED_MODULES = (
+    "cv2",
+    "mediapipe",
+    "mediapipe.tasks.python.vision",
+    "pyautogui",
+    "numpy",
+    "imageio_ffmpeg",
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageTk",
+)
+DEFAULT_VIEWPORT_RESOLUTION = (1920, 1080)
 
 
-# ============================================================
-# DISPLAY PANEL
-# Camera / image / composite display
-# ============================================================
+def _choose_viewport_resolution(parent):
+    presets = {
+        "HD 720p (1280 x 720)": (1280, 720),
+        "Full HD 1080p (1920 x 1080)": (1920, 1080),
+        "QHD 1440p (2560 x 1440)": (2560, 1440),
+        "UHD 4K (3840 x 2160)": (3840, 2160),
+        "Custom": None,
+    }
 
-class DisplayPanel(tk.Frame):
+    dialog = tk.Toplevel(parent)
+    dialog.title("Viewport Resolution")
+    dialog.geometry("460x330")
+    dialog.resizable(False, False)
+    dialog.transient(parent)
+    dialog.configure(bg=BG)
 
-    def __init__(self, parent):
+    container = tk.Frame(
+        dialog,
+        bg=PANEL,
+        highlightbackground=BORDER,
+        highlightthickness=1,
+        padx=22,
+        pady=18,
+    )
+    container.pack(fill="both", expand=True, padx=14, pady=14)
+    tk.Label(
+        container,
+        text="VIEWPORT SETUP",
+        bg=PANEL,
+        fg=ACCENT,
+        font=(FONT, FONT_SMALL, "bold"),
+        anchor="w",
+    ).pack(fill="x", pady=(0, 5))
+    tk.Label(
+        container,
+        text="Choose a composition resolution",
+        bg=PANEL,
+        fg=TEXT,
+        font=(FONT, FONT_TITLE, "bold"),
+        anchor="w",
+    ).pack(fill="x", pady=(0, 14))
+    tk.Label(
+        container,
+        text="The viewport will preserve this aspect ratio as its panel is resized.",
+        bg=PANEL,
+        fg=TEXT_DIM,
+        font=(FONT, FONT_SMALL),
+        anchor="w",
+        justify="left",
+        wraplength=410,
+    ).pack(fill="x", pady=(0, 14))
 
-        super().__init__(
-            parent,
-            bg=PANEL,
-            highlightbackground=BORDER,
-            highlightthickness=1
-        )
+    preset_var = tk.StringVar(
+        master=dialog,
+        value="Full HD 1080p (1920 x 1080)",
+    )
+    preset_box = ttk.Combobox(
+        container,
+        textvariable=preset_var,
+        values=tuple(presets),
+        state="readonly",
+    )
+    preset_box.pack(fill="x", pady=(0, 12))
 
-        title_bar = tk.Frame(
-            self,
-            bg=PANEL
-        )
+    dimensions = tk.Frame(container, bg=PANEL)
+    dimensions.pack(fill="x")
+    width_var = tk.StringVar(master=dialog, value="1920")
+    height_var = tk.StringVar(master=dialog, value="1080")
 
-        title_bar.pack(
-            fill="x"
-        )
+    tk.Label(
+        dimensions,
+        text="Width",
+        bg=PANEL,
+        fg=TEXT_DIM,
+        font=(FONT, FONT_SMALL),
+    ).grid(row=0, column=0, sticky="w")
+    tk.Label(
+        dimensions,
+        text="Height",
+        bg=PANEL,
+        fg=TEXT_DIM,
+        font=(FONT, FONT_SMALL),
+    ).grid(row=0, column=2, sticky="w", padx=(14, 0))
+    width_entry = ttk.Entry(
+        dimensions,
+        textvariable=width_var,
+        state="readonly",
+        width=10,
+    )
+    width_entry.grid(row=1, column=0, sticky="w")
+    tk.Label(
+        dimensions,
+        text="x",
+        bg=PANEL,
+        fg=TEXT_DIM,
+        font=(FONT, FONT_SMALL),
+    ).grid(row=1, column=1, padx=8)
+    height_entry = ttk.Entry(
+        dimensions,
+        textvariable=height_var,
+        state="readonly",
+        width=10,
+    )
+    height_entry.grid(row=1, column=2, sticky="w")
 
-        tk.Label(
-            title_bar,
-            text="Display",
-            bg=PANEL,
-            fg=TEXT,
-            font=("Segoe UI", 11, "bold")
-        ).pack(
-            side="left",
-            padx=10,
-            pady=7
-        )
+    error_label = tk.Label(
+        container,
+        text="",
+        bg=PANEL,
+        fg=DANGER,
+        font=(FONT, FONT_SMALL),
+        anchor="w",
+    )
+    error_label.pack(fill="x", pady=(8, 0))
+    selected_resolution = [DEFAULT_VIEWPORT_RESOLUTION]
 
-        self.display = tk.Label(
-            self,
-            bg="black"
-        )
-
-        self.display.pack(
-            fill="both",
-            expand=True,
-            padx=5,
-            pady=(0, 5)
-        )
-
-    def display_frame(self, frame):
-
-        frame = cv2.cvtColor(
-            frame,
-            cv2.COLOR_BGR2RGB
-        )
-
-        # Get actual available display size
-        width = self.display.winfo_width()
-        height = self.display.winfo_height()
-
-        if width <= 1 or height <= 1:
+    def update_dimension_fields(_event=None):
+        preset = presets[preset_var.get()]
+        if preset is None:
+            width_entry.configure(state="normal")
+            height_entry.configure(state="normal")
             return
 
-        frame_height, frame_width = frame.shape[:2]
+        width_var.set(str(preset[0]))
+        height_var.set(str(preset[1]))
+        width_entry.configure(state="readonly")
+        height_entry.configure(state="readonly")
 
-        # Preserve camera aspect ratio
-        scale = min(
-            width / frame_width,
-            height / frame_height
-        )
+    def use_default():
+        selected_resolution[0] = DEFAULT_VIEWPORT_RESOLUTION
+        dialog.destroy()
 
-        new_width = max(
-            1,
-            int(frame_width * scale)
-        )
+    def use_selected_resolution():
+        preset = presets[preset_var.get()]
+        if preset is None:
+            try:
+                width = int(width_var.get())
+                height = int(height_var.get())
+            except ValueError:
+                error_label.configure(text="Enter whole-number dimensions.")
+                return
 
-        new_height = max(
-            1,
-            int(frame_height * scale)
-        )
-
-        frame = cv2.resize(
-            frame,
-            (new_width, new_height)
-        )
-
-        image = Image.fromarray(frame)
-
-        photo = ImageTk.PhotoImage(
-            image=image
-        )
-
-        self.display.image = photo
-
-        self.display.configure(
-            image=photo
-        )
-
-
-# ============================================================
-# ASSET BROWSER
-# ============================================================
-
-class AssetBrowser(tk.Frame):
-
-    def __init__(self, parent):
-
-        super().__init__(
-            parent,
-            bg=PANEL,
-            highlightbackground=BORDER,
-            highlightthickness=1
-        )
-
-        self.images = []
-        self.thumbnail_images = []
-
-        tk.Label(
-            self,
-            text="Assets",
-            bg=PANEL,
-            fg=TEXT,
-            font=("Segoe UI", 11, "bold")
-        ).pack(
-            anchor="w",
-            padx=10,
-            pady=7
-        )
-
-        self.import_button = tk.Button(
-            self,
-            text="+ Import Images",
-            command=self.import_images,
-            bg=PANEL_LIGHT,
-            fg=TEXT,
-            activebackground=BORDER,
-            activeforeground=TEXT,
-            relief="flat"
-        )
-
-        self.import_button.pack(
-            fill="x",
-            padx=10,
-            pady=(0, 10)
-        )
-
-        # Container for thumbnails
-        self.thumbnail_frame = tk.Frame(
-            self,
-            bg=PANEL
-        )
-
-        self.thumbnail_frame.pack(
-            fill="both",
-            expand=True,
-            padx=5,
-            pady=5
-        )
-
-    def import_images(self):
-
-        files = filedialog.askopenfilenames(
-            title="Import Images",
-            filetypes=[
-                (
-                    "Image Files",
-                    "*.png *.jpg *.jpeg *.bmp *.webp"
+            if not (320 <= width <= 16384 and 240 <= height <= 16384):
+                error_label.configure(
+                    text="Use a width from 320-16384 and height from 240-16384."
                 )
-            ]
-        )
-
-        for file_path in files:
-            self.add_image(file_path)
-
-    def add_image(self, file_path):
-
-        try:
-
-            image = Image.open(file_path)
-            image.thumbnail((80, 80))
-
-            thumbnail = ImageTk.PhotoImage(image)
-
-            self.thumbnail_images.append(thumbnail)
-            self.images.append(file_path)
-
-            index = len(self.images) - 1
-
-            row = index // 2
-            column = index % 2
-
-            button = tk.Button(
-                self.thumbnail_frame,
-                image=thumbnail,
-                bg=PANEL_LIGHT,
-                activebackground=BORDER,
-                relief="flat"
-            )
-
-            button.grid(
-                row=row,
-                column=column,
-                padx=4,
-                pady=4
-            )
-
-        except Exception as error:
-
-            print(
-                "Could not load image:",
-                error
-            )
-
-
-# ============================================================
-# TOOLS PANEL
-# ============================================================
-
-class ToolPanel(tk.Frame):
-
-    def __init__(self, parent):
-
-        super().__init__(
-            parent,
-            bg=PANEL,
-            highlightbackground=BORDER,
-            highlightthickness=1
-        )
-
-        self.current_tool = "Select"
-
-        tk.Label(
-            self,
-            text="Tools",
-            bg=PANEL,
-            fg=TEXT,
-            font=("Segoe UI", 11, "bold")
-        ).pack(
-            anchor="w",
-            padx=10,
-            pady=7
-        )
-
-        tools = [
-            "Select",
-            "Move",
-            "Copy",
-            "Resize",
-            "Cut",
-            "Camera View"
-        ]
-
-        for tool in tools:
-
-            button = tk.Button(
-                self,
-                text=tool,
-                command=lambda t=tool: self.select_tool(t),
-                bg=PANEL_LIGHT,
-                fg=TEXT,
-                activebackground=BORDER,
-                activeforeground=TEXT,
-                relief="flat"
-            )
-
-            button.pack(
-                fill="x",
-                padx=10,
-                pady=3
-            )
-
-    def select_tool(self, tool):
-
-        self.current_tool = tool
-
-        print(
-            "Selected tool:",
-            tool
-        )
-
-
-# ============================================================
-# LAYER MODEL
-# ============================================================
-
-class Layer:
-
-    def __init__(self, name, image=None):
-
-        self.name = name
-        self.image = image
-
-        self.visible = True
-
-        self.x = 0
-        self.y = 0
-
-        self.scale = 1.0
-        self.opacity = 1.0
-
-
-# ============================================================
-# LAYERS PANEL
-# ============================================================
-
-class LayerPanel(tk.Frame):
-
-    def __init__(self, parent):
-
-        super().__init__(
-            parent,
-            bg=PANEL,
-            highlightbackground=BORDER,
-            highlightthickness=1
-        )
-
-        self.layers = []
-
-        tk.Label(
-            self,
-            text="Layers",
-            bg=PANEL,
-            fg=TEXT,
-            font=("Segoe UI", 11, "bold")
-        ).pack(
-            anchor="w",
-            padx=10,
-            pady=7
-        )
-
-        self.layer_list = tk.Listbox(
-            self,
-            bg="#181818",
-            fg=TEXT,
-            selectbackground="#094771",
-            selectforeground=TEXT,
-            borderwidth=0,
-            highlightthickness=0
-        )
-
-        self.layer_list.pack(
-            fill="both",
-            expand=True,
-            padx=8,
-            pady=5
-        )
-
-        controls = tk.Frame(
-            self,
-            bg=PANEL
-        )
-
-        controls.pack(
-            fill="x",
-            padx=8,
-            pady=8
-        )
-
-        tk.Button(
-            controls,
-            text="+",
-            width=3,
-            command=self.create_layer
-        ).pack(
-            side="left"
-        )
-
-        tk.Button(
-            controls,
-            text="-",
-            width=3,
-            command=self.delete_selected_layer
-        ).pack(
-            side="left",
-            padx=4
-        )
-
-        # Default layer structure from the sketch
-        self.add_layer("Foreground")
-        self.add_layer("Midground")
-        self.add_layer("Background")
-
-    def add_layer(self, name, image=None):
-
-        layer = Layer(
-            name,
-            image
-        )
-
-        # Insert new layers at top
-        self.layers.insert(
-            0,
-            layer
-        )
-
-        self.refresh()
-
-    def create_layer(self):
-
-        number = len(self.layers) + 1
-
-        self.add_layer(
-            f"Layer {number}"
-        )
-
-    def delete_selected_layer(self):
-
-        selection = self.layer_list.curselection()
-
-        if not selection:
-            return
-
-        index = selection[0]
-
-        del self.layers[index]
-
-        self.refresh()
-
-    def refresh(self):
-
-        self.layer_list.delete(
-            0,
-            tk.END
-        )
-
-        for layer in self.layers:
-
-            visibility = "●" if layer.visible else "○"
-
-            self.layer_list.insert(
-                tk.END,
-                f"{visibility}  {layer.name}"
-            )
-
-
-# ============================================================
-# TIMELINE PANEL
-# ============================================================
-
-class TimelinePanel(tk.Frame):
-
-    def __init__(self, parent):
-
-        super().__init__(
-            parent,
-            bg=PANEL,
-            highlightbackground=BORDER,
-            highlightthickness=1
-        )
-
-        header = tk.Frame(
-            self,
-            bg=PANEL
-        )
-
-        header.pack(
-            fill="x"
-        )
-
-        tk.Label(
-            header,
-            text="Timeline",
-            bg=PANEL,
-            fg=TEXT,
-            font=("Segoe UI", 11, "bold")
-        ).pack(
-            side="left",
-            padx=10,
-            pady=7
-        )
-
-        self.canvas = tk.Canvas(
-            self,
-            bg="#181818",
-            highlightthickness=0
-        )
-
-        self.canvas.pack(
-            fill="both",
-            expand=True,
-            padx=5,
-            pady=(0, 5)
-        )
-
-        # Draw placeholder timeline tracks
-        self.canvas.create_line(
-            0,
-            35,
-            1000,
-            35,
-            fill=BORDER
-        )
-
-        self.canvas.create_line(
-            0,
-            70,
-            1000,
-            70,
-            fill=BORDER
-        )
-
-        self.canvas.create_line(
-            0,
-            105,
-            1000,
-            105,
-            fill=BORDER
-        )
-
-
-# ============================================================
-# WORKSPACE
-# ============================================================
-
-class Workspace(tk.Frame):
-
-    def __init__(self, parent):
-
-        super().__init__(
-            parent,
-            bg=BG
-        )
-
-        # Left column
-        self.grid_columnconfigure(
-            0,
-            weight=1,
-            minsize=220
-        )
-
-        # Main display / timeline
-        self.grid_columnconfigure(
-            1,
-            weight=4
-        )
-
-        # Layer panel
-        self.grid_columnconfigure(
-            2,
-            weight=1,
-            minsize=220
-        )
-
-        # Display row
-        self.grid_rowconfigure(
-            0,
-            weight=4
-        )
-
-        # Bottom editor row
-        self.grid_rowconfigure(
-            1,
-            weight=2
-        )
-
-        # --------------------------------
-        # Assets
-        # --------------------------------
-
-        self.assets = AssetBrowser(
-            self
-        )
-
-        self.assets.grid(
-            row=0,
-            column=0,
-            sticky="nsew",
-            padx=3,
-            pady=3
-        )
-
-        # --------------------------------
-        # Display
-        # --------------------------------
-
-        self.display = DisplayPanel(
-            self
-        )
-
-        self.display.grid(
-            row=0,
-            column=1,
-            columnspan=2,
-            sticky="nsew",
-            padx=3,
-            pady=3
-        )
-
-        # --------------------------------
-        # Tools
-        # --------------------------------
-
-        self.tools = ToolPanel(
-            self
-        )
-
-        self.tools.grid(
-            row=1,
-            column=0,
-            sticky="nsew",
-            padx=3,
-            pady=3
-        )
-
-        # --------------------------------
-        # Timeline
-        # --------------------------------
-
-        self.timeline = TimelinePanel(
-            self
-        )
-
-        self.timeline.grid(
-            row=1,
-            column=1,
-            sticky="nsew",
-            padx=3,
-            pady=3
-        )
-
-        # --------------------------------
-        # Layers
-        # --------------------------------
-
-        self.layers = LayerPanel(
-            self
-        )
-
-        self.layers.grid(
-            row=1,
-            column=2,
-            sticky="nsew",
-            padx=3,
-            pady=3
-        )
-
-
-# ============================================================
-# MAIN APPLICATION
-# ============================================================
-
-class CameraViewerApp:
-
-    def __init__(self, root):
-
-        self.root = root
-
-        self.root.title(
-            "Project Monday"
-        )
-
-        self.root.geometry(
-            f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
-        )
-
-        self.root.minsize(
-            900,
-            600
-        )
-
-        self.root.configure(
-            bg=BG
-        )
-
-        # --------------------------------
-        # Camera
-        # --------------------------------
-
-        self.camera_manager = CameraManager()
-
-        self.camera_list = (
-            self.camera_manager.find_available_cameras()
-        )
-
-        if not self.camera_list:
-            self.camera_list = [0]
-
-        self.selected_camera = tk.IntVar(
-            value=self.camera_list[0]
-        )
-
-        # --------------------------------
-        # UI
-        # --------------------------------
-
-        self.create_menu()
-
-        self.workspace = Workspace(
-            self.root
-        )
-
-        self.workspace.pack(
-            fill="both",
-            expand=True
-        )
-
-        self.create_status_bar()
-
-        # --------------------------------
-        # Start camera
-        # --------------------------------
-
-        self.change_camera()
-
-        # --------------------------------
-        # Cleanup
-        # --------------------------------
-
-        self.root.protocol(
-            "WM_DELETE_WINDOW",
-            self.on_close
-        )
-
-        self.update_frame()
-
-    # ========================================================
-    # MENU
-    # ========================================================
-
-    def create_menu(self):
-
-        menu_frame = tk.Frame(
-            self.root,
-            bg=PANEL,
-            height=42
-        )
-
-        menu_frame.pack(
-            fill="x"
-        )
-
-        tk.Label(
-            menu_frame,
-            text="Project Monday",
-            bg=PANEL,
-            fg=TEXT,
-            font=("Segoe UI", 14, "bold")
-        ).pack(
-            side="left",
-            padx=12,
-            pady=7
-        )
-
-        camera_frame = tk.Frame(
-            menu_frame,
-            bg=PANEL
-        )
-
-        camera_frame.pack(
-            side="right",
-            padx=10
-        )
-
-        tk.Label(
-            camera_frame,
-            text="Camera:",
-            bg=PANEL,
-            fg=TEXT
-        ).pack(
-            side="left"
-        )
-
-        self.camera_dropdown = ttk.Combobox(
-            camera_frame,
-            textvariable=self.selected_camera,
-            values=self.camera_list,
-            state="readonly",
-            width=5
-        )
-
-        self.camera_dropdown.pack(
-            side="left",
-            padx=5
-        )
-
-        self.camera_dropdown.bind(
-            "<<ComboboxSelected>>",
-            self.change_camera
-        )
-
-    # ========================================================
-    # STATUS BAR
-    # ========================================================
-
-    def create_status_bar(self):
-
-        status_frame = tk.Frame(
-            self.root,
-            bg=PANEL,
-            height=28
-        )
-
-        status_frame.pack(
-            fill="x"
-        )
-
-        self.status_label = tk.Label(
-            status_frame,
-            text="Status: Ready",
-            bg=PANEL,
-            fg=TEXT_DIM
-        )
-
-        self.status_label.pack(
-            side="left",
-            padx=10,
-            pady=4
-        )
-
-    # ========================================================
-    # CAMERA
-    # ========================================================
-
-    def change_camera(self, event=None):
-
-        camera_index = (
-            self.selected_camera.get()
-        )
-
-        success = (
-            self.camera_manager.open_camera(
-                camera_index
-            )
-        )
-
-        if success:
-
-            self.set_status(
-                f"Camera {camera_index} connected"
-            )
-
+                return
+            selected_resolution[0] = (width, height)
         else:
+            selected_resolution[0] = preset
+        dialog.destroy()
 
-            self.set_status(
-                f"Unable to open camera {camera_index}"
-            )
+    preset_box.bind("<<ComboboxSelected>>", update_dimension_fields)
+    buttons = tk.Frame(container, bg=PANEL)
+    buttons.pack(fill="x", pady=(14, 0))
+    flat_button(
+        buttons,
+        "Use 1080p",
+        command=use_default,
+    ).pack(side="left")
+    flat_button(
+        buttons,
+        "Continue",
+        command=use_selected_resolution,
+        accent=True,
+    ).pack(side="right")
 
-    # ========================================================
-    # UPDATE CAMERA
-    # ========================================================
-
-    def update_frame(self):
-
-        ret, frame = (
-            self.camera_manager.read_frame()
-        )
-
-        if ret:
-
-            # IMPORTANT:
-            # Camera now goes to workspace.display,
-            # not self.preview.
-            self.workspace.display.display_frame(
-                frame
-            )
-
-        self.root.after(
-            15,
-            self.update_frame
-        )
-
-    # ========================================================
-    # STATUS
-    # ========================================================
-
-    def set_status(self, message):
-
-        self.status_label.configure(
-            text=f"Status: {message}"
-        )
-
-    # ========================================================
-    # CLEANUP
-    # ========================================================
-
-    def on_close(self):
-
-        self.camera_manager.release()
-
-        self.root.destroy()
+    dialog.protocol("WM_DELETE_WINDOW", use_default)
+    dialog.grab_set()
+    dialog.wait_window()
+    return selected_resolution[0]
 
 
-# ============================================================
-# MAIN
-# ============================================================
+def _check_dependencies():
+    failures = []
+    for module_name in REQUIRED_MODULES:
+        try:
+            importlib.import_module(module_name)
+        except (ImportError, OSError, RuntimeError) as error:
+            failures.append("{}: {}".format(module_name, error))
+
+    if failures:
+        return {
+            "severity": "error",
+            "message": "Required Python dependencies are unavailable:\n"
+            + "\n".join(failures),
+        }, None
+
+    try:
+        app_module = importlib.import_module("app")
+    except (ImportError, OSError, RuntimeError) as error:
+        return {
+            "severity": "error",
+            "message": "Could not load the editor modules: {}".format(error),
+        }, None
+
+    return {
+        "severity": "ok",
+        "message": "Required Python dependencies and editor modules are ready.",
+    }, app_module.CameraViewerApp
+
+
+def _check_models():
+    models = (
+        ("hand-tracking model", APP_ROOT / "models" / "hand_landmarker.task", True),
+        (
+            "depth-separation model",
+            APP_ROOT / "models" / "scene-separation" / "dpt-hybrid-midas.onnx",
+            False,
+        ),
+        (
+            "object-segmentation model",
+            APP_ROOT / "models" / "scene-separation" / "yolo11n-seg.onnx",
+            False,
+        ),
+    )
+    required_failures = []
+    optional_failures = []
+
+    for description, model_path, required in models:
+        try:
+            with model_path.open("rb") as model_file:
+                if not model_file.read(1):
+                    raise OSError("file is empty")
+        except OSError as error:
+            message = "{}: {}".format(description, error)
+            if required:
+                required_failures.append(message)
+            else:
+                optional_failures.append(message)
+
+    if required_failures:
+        return {
+            "severity": "error",
+            "message": "Required model check failed:\n"
+            + "\n".join(required_failures),
+        }
+    if optional_failures:
+        return {
+            "severity": "warning",
+            "message": "Some scene-separation features may be unavailable:\n"
+            + "\n".join(optional_failures),
+        }
+    return {
+        "severity": "ok",
+        "message": "Bundled model files are present and readable.",
+    }
+
+
+def _clear_startup_cache():
+    try:
+        scene_separation = importlib.import_module("scene_separation")
+        scene_separation.clear_scene_separation_cache()
+        cache_root = scene_separation.get_scene_separation_cache_root()
+        with tempfile.TemporaryFile(dir=cache_root):
+            pass
+        if os.listdir(cache_root):
+            raise OSError("cache directory was not empty after cleanup")
+    except (ImportError, OSError, RuntimeError) as error:
+        return {
+            "severity": "warning",
+            "message": "Could not fully clear or verify the startup cache: "
+            + str(error),
+        }
+    return {
+        "severity": "ok",
+        "message": "Scene-separation cache cleared and writable.",
+    }
+
+
+def _check_cameras():
+    try:
+        cv2 = importlib.import_module("cv2")
+    except (ImportError, OSError, RuntimeError) as error:
+        return {
+            "severity": "warning",
+            "message": "Camera check skipped because OpenCV is unavailable: "
+            + str(error),
+        }
+
+    try:
+        camera_manager = importlib.import_module(
+            "camera_manager"
+        ).CameraManager()
+        cameras = camera_manager.find_available_cameras()
+    except (ImportError, OSError, RuntimeError, cv2.error) as error:
+        return {
+            "severity": "warning",
+            "message": "Camera check failed: {}".format(error),
+        }
+
+    if not cameras:
+        return {
+            "severity": "warning",
+            "message": "No camera was detected; the editor can still open.",
+        }
+    return {
+        "severity": "ok",
+        "message": "Camera check passed ({} available).".format(len(cameras)),
+    }
+
+
+def _apply_safe_optimizations():
+    try:
+        cv2 = importlib.import_module("cv2")
+    except (ImportError, OSError, RuntimeError) as error:
+        return {
+            "severity": "warning",
+            "message": "OpenCV optimizations are unavailable: {}".format(error),
+        }
+
+    try:
+        cv2.setUseOptimized(True)
+        if not cv2.useOptimized():
+            return {
+                "severity": "warning",
+                "message": "OpenCV optimized code paths could not be enabled.",
+            }
+    except (AttributeError, RuntimeError, cv2.error) as error:
+        return {
+            "severity": "warning",
+            "message": "Could not enable OpenCV optimizations: {}".format(error),
+        }
+
+    return {
+        "severity": "ok",
+        "message": "Enabled OpenCV optimizations without changing frame rates.",
+    }
+
 
 def main():
-
     root = tk.Tk()
+    root.title("Project Monday - Starting")
+    root.geometry("560x250")
+    root.resizable(False, False)
+    root.configure(bg=BG)
+    configure_ttk(root)
 
-    CameraViewerApp(root)
+    container = tk.Frame(
+        root,
+        bg=PANEL,
+        highlightbackground=BORDER,
+        highlightthickness=1,
+        padx=22,
+        pady=18,
+    )
+    container.pack(fill="both", expand=True, padx=14, pady=14)
+    tk.Label(
+        container,
+        text="PROJECT MONDAY",
+        bg=PANEL,
+        fg=ACCENT,
+        font=(FONT, FONT_SMALL, "bold"),
+        anchor="w",
+    ).pack(fill="x", pady=(0, 5))
+    tk.Label(
+        container,
+        text="Preparing your workspace",
+        bg=PANEL,
+        fg=TEXT,
+        font=(FONT, FONT_TITLE, "bold"),
+        anchor="w",
+    ).pack(fill="x", pady=(0, 14))
+    tk.Frame(container, bg=BORDER, height=1).pack(fill="x", pady=(0, 14))
+    status_label = tk.Label(
+        container,
+        text="Starting checks...",
+        bg=PANEL,
+        fg=TEXT_DIM,
+        font=(FONT, FONT_SMALL),
+        anchor="w",
+    )
+    status_label.pack(fill="x", pady=(0, 8))
+    progress = ttk.Progressbar(
+        container,
+        mode="determinate",
+        maximum=5,
+        style="Horizontal.TProgressbar",
+    )
+    progress.pack(fill="x", pady=(0, 12))
+    details_label = tk.Label(
+        container,
+        text="",
+        bg=PANEL,
+        fg=WARNING,
+        font=(FONT, FONT_SMALL),
+        justify="left",
+        anchor="w",
+        wraplength=490,
+    )
+    details_label.pack(fill="x", anchor="w")
+    exit_button = flat_button(
+        container,
+        "Exit",
+        command=root.destroy,
+        accent=True,
+    )
 
+    events = queue.Queue()
+    checks = (
+        ("Checking Python dependencies...", _check_dependencies),
+        ("Checking bundled model files...", _check_models),
+        ("Clearing startup cache...", _clear_startup_cache),
+        ("Checking camera availability...", _check_cameras),
+        ("Applying safe performance defaults...", _apply_safe_optimizations),
+    )
+
+    def run_checks():
+        results = []
+        app_class = None
+        for index, (label, check) in enumerate(checks):
+            events.put(("progress", index, label))
+            try:
+                check_result = check()
+                if index == 0:
+                    result, app_class = check_result
+                else:
+                    result = check_result
+            except Exception as error:
+                result = {
+                    "severity": "error",
+                    "message": "Startup check '{}' crashed: {}".format(
+                        label,
+                        error,
+                    ),
+                }
+                if index == 0:
+                    app_class = None
+            results.append(result)
+            events.put(("result", index + 1, result))
+        events.put(("complete", results, app_class))
+
+    def launch_editor(app_class, warnings, viewport_resolution):
+        try:
+            app = app_class(
+                root,
+                viewport_resolution=viewport_resolution,
+            )
+            container.destroy()
+            root.resizable(True, True)
+            if warnings:
+                app.set_status("Startup warning: " + "; ".join(warnings))
+        except Exception as error:
+            status_label.configure(
+                text="The editor crashed while starting.",
+                fg=DANGER,
+            )
+            details_label.configure(
+                text=str(error),
+                fg=DANGER,
+            )
+            root.geometry("640x360")
+            root.resizable(True, True)
+            progress.pack_forget()
+            exit_button.pack(anchor="e", pady=(12, 0))
+
+    def choose_resolution_and_launch(app_class, warnings):
+        viewport_resolution = _choose_viewport_resolution(root)
+        launch_editor(app_class, warnings, viewport_resolution)
+
+    def finish_startup(results, app_class):
+        blocking_issues = [
+            result["message"]
+            for result in results
+            if result["severity"] == "error"
+        ]
+        warnings = [
+            result["message"]
+            for result in results
+            if result["severity"] == "warning"
+        ]
+        if blocking_issues or app_class is None:
+            status_label.configure(
+                text="Startup checks found blocking issues.",
+                fg=DANGER,
+            )
+            details_label.configure(
+                text="\n".join(
+                    blocking_issues or ["The editor could not be loaded."]
+                ),
+                fg=DANGER,
+            )
+            root.geometry("640x360")
+            root.resizable(True, True)
+            progress.pack_forget()
+            exit_button.pack(anchor="e", pady=(12, 0))
+            return
+
+        if warnings:
+            status_label.configure(
+                text="Checks complete with warnings.",
+                fg=WARNING,
+            )
+            details_label.configure(text="\n".join(warnings), fg=WARNING)
+            root.after(
+                1800,
+                lambda: choose_resolution_and_launch(app_class, warnings),
+            )
+            return
+
+        status_label.configure(
+            text="Checks complete. Opening the editor...",
+            fg=SUCCESS,
+        )
+        root.after(
+            300,
+            lambda: choose_resolution_and_launch(app_class, warnings),
+        )
+
+    def poll_events():
+        completed = False
+        while True:
+            try:
+                event = events.get_nowait()
+            except queue.Empty:
+                break
+
+            if event[0] == "progress":
+                status_label.configure(text=event[2])
+                progress.configure(value=event[1])
+            elif event[0] == "result":
+                progress.configure(value=event[1])
+            elif event[0] == "complete":
+                finish_startup(event[1], event[2])
+                completed = True
+
+        if not completed:
+            root.after(50, poll_events)
+
+    threading.Thread(target=run_checks, daemon=True).start()
+    root.after(50, poll_events)
     root.mainloop()
 
 
